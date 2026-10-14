@@ -2,6 +2,8 @@
 
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
+import { validateDriverId, UUID_REGEX } from './driverValidation'
+import type { SupabaseClient } from '@supabase/supabase-js'
 
 // Validation constants
 const IMAGE_URL_REGEX = /^\/images\/[a-zA-Z0-9_\-]+\.(jpg|jpeg|png|webp)$/
@@ -260,12 +262,19 @@ export async function upsertRouteStops(
 
 
 /**
- * Create a daily schedule run with per-station arrival times.
- * This now automatically creates a Recurring Template (running all 7 days)
- * and materializes the schedules via the rolling engine, achieving the "Runs Daily" realtime update.
+ * Create or update a schedule run with driver assignment.
+ * Supports:
+ * 1. Updating existing schedule run (if schedule_id is provided).
+ * 2. Creating a daily schedule run with station_times (automatically creates a template and materializes runs).
+ * 3. Creating a single schedule run with departure_time / arrival_time directly in public.schedules.
+ * Persists driver_id to public.schedules and validates driver role server-side.
  */
-export async function upsertSchedule(formData: FormData) {
-  const supabase = await createClient()
+export async function upsertSchedule(
+  formData: FormData,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  clientOverride?: SupabaseClient<any, any, any>
+) {
+  const supabase = clientOverride || await createClient()
 
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) {
@@ -282,40 +291,152 @@ export async function upsertSchedule(formData: FormData) {
     return { success: false, error: 'Only operators can manage schedules.' }
   }
 
+  // Extract and validate driver_id server-side
+  const rawDriverId = (formData.get('driver_id') as string || formData.get('default_driver_id') as string)?.trim() || null
+  const { driverId, error: driverValidationError } = await validateDriverId(supabase, rawDriverId)
+  if (driverValidationError) {
+    return { success: false, error: driverValidationError }
+  }
+
+  // Case 1: Update existing schedule run
+  const schedule_id = (formData.get('schedule_id') as string)?.trim() || null
+  if (schedule_id) {
+    if (!UUID_REGEX.test(schedule_id)) {
+      return { success: false, error: 'Invalid schedule ID.' }
+    }
+
+    const { data: existingSchedule, error: schedError } = await supabase
+      .from('schedules')
+      .select('id, vehicle_id, template_id, status, vehicles(owner_id)')
+      .eq('id', schedule_id)
+      .is('deleted_at', null)
+      .single()
+
+    if (schedError || !existingSchedule) {
+      return { success: false, error: 'Schedule not found.' }
+    }
+
+    if (existingSchedule.status === 'completed' || existingSchedule.status === 'cancelled') {
+      return { success: false, error: 'Cannot update a completed or cancelled schedule.' }
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if ((existingSchedule.vehicles as any)?.owner_id !== user.id) {
+      return { success: false, error: 'You can only update schedules for your own vehicles.' }
+    }
+
+    const nowIso = new Date().toISOString()
+    const updatePayload: Record<string, unknown> = {
+      driver_id: driverId,
+      updated_at: nowIso,
+    }
+
+    const total_seats_str = formData.get('total_seats') as string | null
+    if (total_seats_str) {
+      const ts = parseInt(total_seats_str, 10)
+      if (!isNaN(ts) && ts > 0) updatePayload.total_seats = ts
+    }
+
+    const base_fare_str = formData.get('base_fare') as string | null
+    if (base_fare_str) {
+      const bf = parseFloat(base_fare_str)
+      if (!isNaN(bf) && bf >= 0) updatePayload.base_fare = bf
+    }
+
+    const depInput = (formData.get('departure_time') as string)?.trim()
+    if (depInput && !isNaN(new Date(depInput).getTime())) {
+      updatePayload.departure_time = new Date(depInput).toISOString()
+    }
+
+    const arrInput = (formData.get('arrival_time') as string)?.trim()
+    if (arrInput && !isNaN(new Date(arrInput).getTime())) {
+      updatePayload.arrival_time = new Date(arrInput).toISOString()
+    }
+
+    const { error: updateError } = await supabase
+      .from('schedules')
+      .update(updatePayload)
+      .eq('id', schedule_id)
+
+    if (updateError) {
+      return { success: false, error: 'Failed to update schedule: ' + updateError.message }
+    }
+
+    // If this schedule is part of a recurring series, propagate driver assignment
+    // to sibling upcoming runs and sync template default_driver_id
+    if (existingSchedule.template_id) {
+      const horizonLookback = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+      await supabase
+        .from('schedules')
+        .update({
+          driver_id: driverId,
+          updated_at: nowIso
+        })
+        .eq('template_id', existingSchedule.template_id)
+        .eq('status', 'scheduled')
+        .is('deleted_at', null)
+        .gte('departure_time', horizonLookback)
+
+      await supabase
+        .from('recurring_schedule_templates')
+        .update({
+          default_driver_id: driverId,
+          updated_at: nowIso
+        })
+        .eq('id', existingSchedule.template_id)
+        .is('deleted_at', null)
+    }
+
+    try {
+      revalidatePath('/operator/fleet')
+      revalidatePath('/operator')
+    } catch {
+      // Graceful fallback when invoked outside Next.js request context (e.g. during integration tests)
+    }
+
+    return { success: true }
+  }
+
   const vehicle_id = formData.get('vehicle_id') as string
   const route_id = formData.get('route_id') as string
   const total_seats_str = formData.get('total_seats') as string
-  const station_times_str = formData.get('station_times') as string
+  const station_times_str = formData.get('station_times') as string | null
+  const departure_time_input = (formData.get('departure_time') as string)?.trim()
+  const arrival_time_input = (formData.get('arrival_time') as string)?.trim()
+  const base_fare_str = formData.get('base_fare') as string | null
 
-  if (!vehicle_id || !route_id || !total_seats_str || !station_times_str) {
+  if (!vehicle_id || !route_id || !total_seats_str) {
     return { success: false, error: 'All required fields must be filled.' }
   }
 
-  let station_times: Array<{ name: string; stop_order: number; time: string }>
-  try {
-    station_times = JSON.parse(station_times_str)
-  } catch {
-    return { success: false, error: 'Invalid station times data.' }
-  }
-
-  if (!Array.isArray(station_times) || station_times.length < 2) {
-    return { success: false, error: 'At least origin and destination times are required.' }
-  }
-
-  for (const st of station_times) {
-    if (!st.time || !/^\d{2}:\d{2}$/.test(st.time)) {
-      return { success: false, error: `Please provide a valid time (HH:MM) for "${st.name}".` }
-    }
-  }
-
-  const { data: vehicle } = await supabase
+  const { data: vehicle, error: vehError } = await supabase
     .from('vehicles')
     .select('owner_id, capacity_seats')
     .eq('id', vehicle_id)
+    .is('deleted_at', null)
     .single()
 
-  if (vehicle?.owner_id !== user.id) {
+  if (vehError || !vehicle || vehicle.owner_id !== user.id) {
     return { success: false, error: 'You can only create schedules for your own vehicles.' }
+  }
+
+  if (!UUID_REGEX.test(route_id)) {
+    return { success: false, error: 'Invalid route ID.' }
+  }
+
+  const { data: route, error: routeError } = await supabase
+    .from('routes')
+    .select('id, owner_id, is_active')
+    .eq('id', route_id)
+    .is('deleted_at', null)
+    .single()
+
+  if (routeError || !route) {
+    return { success: false, error: 'Route not found.' }
+  }
+
+  if (route.owner_id && route.owner_id !== user.id) {
+    return { success: false, error: 'You do not have permission to use this route.' }
   }
 
   const total_seats = parseInt(total_seats_str)
@@ -323,50 +444,356 @@ export async function upsertSchedule(formData: FormData) {
     return { success: false, error: `Total seats must be between 1 and ${vehicle.capacity_seats}.` }
   }
 
-  const originTime = station_times[0].time
-  const destTime = station_times[station_times.length - 1].time
+  // Case 2: Daily schedule form with station_times
+  if (station_times_str) {
+    let station_times: Array<{ name: string; stop_order: number; time: string }>
+    try {
+      station_times = JSON.parse(station_times_str)
+    } catch {
+      return { success: false, error: 'Invalid station times data.' }
+    }
 
-  // Calculate estimated duration in minutes
-  const todayStr = new Date().toISOString().split('T')[0]
-  const departureDate = new Date(`${todayStr}T${originTime}:00`)
-  let arrivalDate = new Date(`${todayStr}T${destTime}:00`)
-  if (arrivalDate <= departureDate) {
-    arrivalDate = new Date(arrivalDate.getTime() + 24 * 60 * 60 * 1000)
+    if (!Array.isArray(station_times) || station_times.length < 2) {
+      return { success: false, error: 'At least origin and destination times are required.' }
+    }
+
+    for (const st of station_times) {
+      if (!st.time || !/^\d{1,2}:\d{2}$/.test(st.time)) {
+        return { success: false, error: `Please provide a valid time (HH:MM) for "${st.name}".` }
+      }
+      const [h, m] = st.time.split(':').map(Number)
+      if (h < 0 || h > 23 || m < 0 || m > 59) {
+        return { success: false, error: `Station time for "${st.name}" must be between 00:00 and 23:59.` }
+      }
+      st.time = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+    }
+
+    const originTime = station_times[0].time
+    const destTime = station_times[station_times.length - 1].time
+
+    const todayStr = new Date().toISOString().split('T')[0]
+    const departureDate = new Date(`${todayStr}T${originTime}:00`)
+    let arrivalDate = new Date(`${todayStr}T${destTime}:00`)
+    if (arrivalDate <= departureDate) {
+      arrivalDate = new Date(arrivalDate.getTime() + 24 * 60 * 60 * 1000)
+    }
+    const estimated_duration_mins = Math.round((arrivalDate.getTime() - departureDate.getTime()) / 60000)
+
+    // Insert recurring template with default_driver_id
+    const { data: newTemplate, error: insertError } = await supabase
+      .from('recurring_schedule_templates')
+      .insert({
+        operator_id: user.id,
+        vehicle_id,
+        route_id,
+        default_driver_id: driverId,
+        departure_time: `${originTime}:00`,
+        estimated_duration_mins,
+        days_of_week: [0, 1, 2, 3, 4, 5, 6],
+        base_fare: base_fare_str ? parseFloat(base_fare_str) : 0,
+        total_seats,
+        station_times,
+      })
+      .select()
+      .single()
+
+    if (insertError) {
+      return { success: false, error: 'Failed to create daily schedule rule: ' + insertError.message }
+    }
+
+    // Trigger rolling schedule generator (propagates default_driver_id to schedules.driver_id)
+    await supabase.rpc('generate_rolling_schedules', { p_days_ahead: 14 })
+
+    // Also persist directly into schedules if departure_time timestamp was explicitly provided
+    if (departure_time_input && departure_time_input.includes('T')) {
+      const depDate = new Date(departure_time_input)
+      const arrDate = arrival_time_input ? new Date(arrival_time_input) : new Date(depDate.getTime() + estimated_duration_mins * 60000)
+      await supabase
+        .from('schedules')
+        .insert({
+          template_id: newTemplate.id,
+          vehicle_id,
+          route_id,
+          driver_id: driverId,
+          departure_time: depDate.toISOString(),
+          arrival_time: arrDate.toISOString(),
+          total_seats,
+          available_seats: total_seats,
+          base_fare: base_fare_str ? parseFloat(base_fare_str) : 0,
+          status: 'scheduled',
+          station_times,
+        })
+    }
+
+    try {
+      revalidatePath('/operator/fleet')
+      revalidatePath('/operator')
+    } catch {
+      // Graceful fallback outside Next.js request context
+    }
+    return { success: true, template: newTemplate }
   }
-  const estimated_duration_mins = Math.round((arrivalDate.getTime() - departureDate.getTime()) / 60000)
 
-  // Insert as a daily recurring template
-  const { error: insertError } = await supabase
-    .from('recurring_schedule_templates')
+  // Case 3: Direct single schedule insertion
+  if (!departure_time_input) {
+    return { success: false, error: 'Departure time or station times must be provided.' }
+  }
+
+  const departureDate = new Date(departure_time_input)
+  if (isNaN(departureDate.getTime())) {
+    return { success: false, error: 'Invalid departure time.' }
+  }
+
+  let arrivalDate: Date
+  if (arrival_time_input) {
+    arrivalDate = new Date(arrival_time_input)
+    if (isNaN(arrivalDate.getTime()) || arrivalDate <= departureDate) {
+      return { success: false, error: 'Arrival time must be after departure time.' }
+    }
+  } else {
+    arrivalDate = new Date(departureDate.getTime() + 120 * 60000)
+  }
+
+  const base_fare = base_fare_str ? parseFloat(base_fare_str) : 0
+
+  const { data: schedule, error: schedInsertError } = await supabase
+    .from('schedules')
     .insert({
-      operator_id: user.id,
       vehicle_id,
       route_id,
-      departure_time: `${originTime}:00`,
-      estimated_duration_mins,
-      days_of_week: [0, 1, 2, 3, 4, 5, 6], // Runs Daily
-      base_fare: 0, // Not used
+      driver_id: driverId,
+      departure_time: departureDate.toISOString(),
+      arrival_time: arrivalDate.toISOString(),
       total_seats,
-      station_times,
+      available_seats: total_seats,
+      base_fare,
+      status: 'scheduled',
     })
+    .select()
+    .single()
 
-  if (insertError) {
-    return { success: false, error: 'Failed to create daily schedule rule: ' + insertError.message }
+  if (schedInsertError) {
+    return { success: false, error: 'Failed to create schedule: ' + schedInsertError.message }
   }
 
-  // Trigger realtime materialization for the newly added daily schedule
-  await supabase.rpc('generate_rolling_schedules', { p_days_ahead: 14 })
+  try {
+    revalidatePath('/operator/fleet')
+    revalidatePath('/operator')
+  } catch {
+    // Graceful fallback outside Next.js request context
+  }
+  return { success: true, schedule }
+}
 
-  revalidatePath('/operator/fleet')
-  revalidatePath('/operator')
+/**
+ * Assign or unassign a verified driver to a specific departure run schedule.
+ */
+export async function assignDriverToSchedule(
+  scheduleId: string,
+  driverId: string | null,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  clientOverride?: SupabaseClient<any, any, any>
+) {
+  const supabase = clientOverride || await createClient()
+
+  // 1. Identity & role check
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return { success: false, error: 'You must be logged in.' }
+  }
+
+  const { data: profile } = await supabase
+    .from('users')
+    .select('role')
+    .eq('id', user.id)
+    .single()
+
+  if (profile?.role !== 'operator') {
+    return { success: false, error: 'Only operators can assign drivers to schedules.' }
+  }
+
+  // 2. Validate scheduleId
+  if (!scheduleId || !UUID_REGEX.test(scheduleId)) {
+    return { success: false, error: 'Invalid schedule ID.' }
+  }
+
+  // 3. Verify vehicle ownership & template association
+  const { data: schedule, error: schedError } = await supabase
+    .from('schedules')
+    .select('id, vehicle_id, template_id, status, vehicles(owner_id)')
+    .eq('id', scheduleId)
+    .is('deleted_at', null)
+    .single()
+
+  if (schedError || !schedule) {
+    return { success: false, error: 'Schedule not found.' }
+  }
+
+  if (schedule.status === 'completed' || schedule.status === 'cancelled') {
+    return { success: false, error: 'Cannot reassign driver for a completed or cancelled schedule.' }
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const vehicleOwnerId = (schedule.vehicles as any)?.owner_id
+  if (vehicleOwnerId !== user.id) {
+    return { success: false, error: 'You can only assign drivers to schedules for your own vehicles.' }
+  }
+
+  // 4. Validate driver ID
+  const { driverId: validatedDriverId, error: driverError } = await validateDriverId(supabase, driverId)
+  if (driverError) {
+    return { success: false, error: driverError }
+  }
+
+  // 5. Update schedules table
+  const nowIso = new Date().toISOString()
+  const { error: updateError } = await supabase
+    .from('schedules')
+    .update({
+      driver_id: validatedDriverId,
+      updated_at: nowIso
+    })
+    .eq('id', scheduleId)
+
+  if (updateError) {
+    return { success: false, error: 'Failed to assign driver: ' + updateError.message }
+  }
+
+  // If this schedule is part of a recurring template series, also synchronize sibling upcoming
+  // scheduled runs and update default_driver_id on the template so the entire series stays in sync
+  if (schedule.template_id) {
+    const horizonLookback = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    await supabase
+      .from('schedules')
+      .update({
+        driver_id: validatedDriverId,
+        updated_at: nowIso
+      })
+      .eq('template_id', schedule.template_id)
+      .eq('status', 'scheduled')
+      .is('deleted_at', null)
+      .gte('departure_time', horizonLookback)
+
+    await supabase
+      .from('recurring_schedule_templates')
+      .update({
+        default_driver_id: validatedDriverId,
+        updated_at: nowIso
+      })
+      .eq('id', schedule.template_id)
+      .is('deleted_at', null)
+  }
+
+  try {
+    revalidatePath('/operator/fleet')
+    revalidatePath('/operator')
+  } catch {
+    // Graceful fallback when invoked outside Next.js request context (e.g. during integration tests)
+  }
+
+  return { success: true }
+}
+
+/**
+ * Assign or unassign a default driver to a recurring schedule template.
+ */
+export async function assignDriverToTemplate(
+  templateId: string,
+  driverId: string | null,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  clientOverride?: SupabaseClient<any, any, any>
+) {
+  const supabase = clientOverride || await createClient()
+
+  // 1. Identity & role check
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return { success: false, error: 'You must be logged in.' }
+  }
+
+  const { data: profile } = await supabase
+    .from('users')
+    .select('role')
+    .eq('id', user.id)
+    .single()
+
+  if (profile?.role !== 'operator') {
+    return { success: false, error: 'Only operators can assign drivers to templates.' }
+  }
+
+  // 2. Validate templateId
+  if (!templateId || !UUID_REGEX.test(templateId)) {
+    return { success: false, error: 'Invalid template ID.' }
+  }
+
+  // 3. Verify template ownership
+  const { data: template, error: tmplError } = await supabase
+    .from('recurring_schedule_templates')
+    .select('id, operator_id')
+    .eq('id', templateId)
+    .is('deleted_at', null)
+    .single()
+
+  if (tmplError || !template) {
+    return { success: false, error: 'Template not found.' }
+  }
+
+  if (template.operator_id !== user.id) {
+    return { success: false, error: 'You can only configure templates you own.' }
+  }
+
+  // 4. Validate driver ID
+  const { driverId: validatedDriverId, error: driverError } = await validateDriverId(supabase, driverId)
+  if (driverError) {
+    return { success: false, error: driverError }
+  }
+
+  // 5. Update template table
+  const nowIso = new Date().toISOString()
+  const { error: updateError } = await supabase
+    .from('recurring_schedule_templates')
+    .update({
+      default_driver_id: validatedDriverId,
+      updated_at: nowIso
+    })
+    .eq('id', templateId)
+
+  if (updateError) {
+    return { success: false, error: 'Failed to assign driver to template: ' + updateError.message }
+  }
+
+  // 6. Propagate driver assignment to all future scheduled departures generated from this template
+  const horizonLookback = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+  await supabase
+    .from('schedules')
+    .update({
+      driver_id: validatedDriverId,
+      updated_at: nowIso
+    })
+    .eq('template_id', templateId)
+    .eq('status', 'scheduled')
+    .is('deleted_at', null)
+    .gte('departure_time', horizonLookback)
+
+  try {
+    revalidatePath('/operator/fleet')
+    revalidatePath('/operator')
+  } catch {
+    // Graceful fallback when invoked outside Next.js request context (e.g. during integration tests)
+  }
+
   return { success: true }
 }
 
 /**
  * Creates a recurring schedule template and immediately invokes rolling generation (14 days ahead).
  */
-export async function createRecurringScheduleTemplate(formData: FormData) {
-  const supabase = await createClient()
+export async function createRecurringScheduleTemplate(
+  formData: FormData,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  clientOverride?: SupabaseClient<any, any, any>
+) {
+  const supabase = clientOverride || await createClient()
 
   // 1. Identity & role check
   const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -391,29 +818,34 @@ export async function createRecurringScheduleTemplate(formData: FormData) {
   const estimated_duration_mins_str = formData.get('estimated_duration_mins') as string
   const base_fare_str = formData.get('base_fare') as string
   const total_seats_str = formData.get('total_seats') as string
-  const default_driver_id = (formData.get('default_driver_id') as string)?.trim() || null
+
+  // Driver validation
+  const rawDriverId = (formData.get('default_driver_id') as string || formData.get('driver_id') as string)?.trim() || null
+  const { driverId: default_driver_id, error: driverValidationError } = await validateDriverId(supabase, rawDriverId)
+  if (driverValidationError) {
+    return { success: false, error: driverValidationError }
+  }
 
   // Extract days of week (array of integers 0-6)
   let days_of_week: number[] = []
   const rawDays = formData.getAll('days_of_week')
-  if (rawDays.length > 0) {
+  if (rawDays.length > 1 || (rawDays.length === 1 && !String(rawDays[0]).includes('[') && !String(rawDays[0]).includes(','))) {
     days_of_week = rawDays
       .map(d => parseInt(String(d)))
       .filter(d => !isNaN(d) && d >= 0 && d <= 6)
-  } else {
-    const daysJson = formData.get('days_of_week') as string
-    if (daysJson) {
-      try {
-        const parsed = JSON.parse(daysJson)
-        if (Array.isArray(parsed)) {
-          days_of_week = parsed.map(Number).filter(d => !isNaN(d) && d >= 0 && d <= 6)
-        }
-      } catch {
-        days_of_week = daysJson
-          .split(',')
-          .map(s => parseInt(s.trim()))
-          .filter(d => !isNaN(d) && d >= 0 && d <= 6)
+  } else if (rawDays.length === 1) {
+    const daysStr = String(rawDays[0]).trim()
+    try {
+      const parsed = JSON.parse(daysStr)
+      if (Array.isArray(parsed)) {
+        days_of_week = parsed.map(Number).filter(d => !isNaN(d) && d >= 0 && d <= 6)
       }
+    } catch {
+      days_of_week = daysStr
+        .replace(/[\[\]]/g, '')
+        .split(',')
+        .map(s => parseInt(s.trim()))
+        .filter(d => !isNaN(d) && d >= 0 && d <= 6)
     }
   }
 
@@ -430,11 +862,25 @@ export async function createRecurringScheduleTemplate(formData: FormData) {
     return { success: false, error: 'All required fields must be provided.' }
   }
 
-  // Normalize departure_time format (HH:MM or HH:MM:SS)
+  // Normalize departure_time format (HH:MM or HH:MM:SS) with proper zero-padding and range validation
   if (/^\d{1,2}:\d{2}$/.test(departure_time)) {
-    departure_time = `${departure_time}:00`
-  }
-  if (!/^\d{2}:\d{2}:\d{2}$/.test(departure_time)) {
+    const [h, m] = departure_time.split(':')
+    const hourNum = parseInt(h, 10)
+    const minNum = parseInt(m, 10)
+    if (hourNum < 0 || hourNum > 23 || minNum < 0 || minNum > 59) {
+      return { success: false, error: 'Departure time must be a valid time between 00:00 and 23:59.' }
+    }
+    departure_time = `${h.padStart(2, '0')}:${m}:00`
+  } else if (/^\d{1,2}:\d{2}:\d{2}$/.test(departure_time)) {
+    const [h, m, s] = departure_time.split(':')
+    const hourNum = parseInt(h, 10)
+    const minNum = parseInt(m, 10)
+    const secNum = parseInt(s, 10)
+    if (hourNum < 0 || hourNum > 23 || minNum < 0 || minNum > 59 || secNum < 0 || secNum > 59) {
+      return { success: false, error: 'Departure time must be a valid time between 00:00:00 and 23:59:59.' }
+    }
+    departure_time = `${h.padStart(2, '0')}:${m}:${s}`
+  } else {
     return { success: false, error: 'Departure time must be in HH:MM format.' }
   }
 
@@ -448,15 +894,35 @@ export async function createRecurringScheduleTemplate(formData: FormData) {
     return { success: false, error: 'Base fare must be greater than or equal to 0.' }
   }
 
-  // 4. Verify vehicle ownership
+  // 4. Verify vehicle ownership & non-deleted status
   const { data: vehicle, error: vehicleError } = await supabase
     .from('vehicles')
     .select('owner_id, capacity_seats')
     .eq('id', vehicle_id)
+    .is('deleted_at', null)
     .single()
 
   if (vehicleError || !vehicle || vehicle.owner_id !== user.id) {
     return { success: false, error: 'You can only configure templates for vehicles you own.' }
+  }
+
+  if (!UUID_REGEX.test(route_id)) {
+    return { success: false, error: 'Invalid route ID.' }
+  }
+
+  const { data: route, error: routeError } = await supabase
+    .from('routes')
+    .select('id, owner_id, is_active')
+    .eq('id', route_id)
+    .is('deleted_at', null)
+    .single()
+
+  if (routeError || !route) {
+    return { success: false, error: 'Route not found.' }
+  }
+
+  if (route.owner_id && route.owner_id !== user.id) {
+    return { success: false, error: 'You do not have permission to use this route.' }
   }
 
   const total_seats = parseInt(total_seats_str)
@@ -464,21 +930,51 @@ export async function createRecurringScheduleTemplate(formData: FormData) {
     return { success: false, error: `Total seats must be between 1 and vehicle capacity (${vehicle.capacity_seats}).` }
   }
 
+  // Optional station_times
+  const station_times_str = formData.get('station_times') as string | null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let station_times: any = null
+  if (station_times_str) {
+    try {
+      const parsed = JSON.parse(station_times_str)
+      if (Array.isArray(parsed)) {
+        for (const st of parsed) {
+          if (!st.time || !/^\d{1,2}:\d{2}$/.test(st.time)) {
+            return { success: false, error: `Invalid station time format for "${st.name}".` }
+          }
+          const [h, m] = st.time.split(':').map(Number)
+          if (h < 0 || h > 23 || m < 0 || m > 59) {
+            return { success: false, error: `Station time for "${st.name}" must be between 00:00 and 23:59.` }
+          }
+        }
+        station_times = parsed
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   // 5. Insert into recurring_schedule_templates
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const templatePayload: Record<string, any> = {
+    operator_id: user.id,
+    vehicle_id,
+    route_id,
+    departure_time,
+    estimated_duration_mins,
+    days_of_week,
+    base_fare,
+    total_seats,
+    default_driver_id,
+    is_paused: false,
+  }
+  if (station_times) {
+    templatePayload.station_times = station_times
+  }
+
   const { data: template, error: insertError } = await supabase
     .from('recurring_schedule_templates')
-    .insert({
-      operator_id: user.id,
-      vehicle_id,
-      route_id,
-      departure_time,
-      estimated_duration_mins,
-      days_of_week,
-      base_fare,
-      total_seats,
-      default_driver_id,
-      is_paused: false,
-    })
+    .insert(templatePayload)
     .select()
     .single()
 
@@ -495,8 +991,12 @@ export async function createRecurringScheduleTemplate(formData: FormData) {
     console.error('generate_rolling_schedules warning:', rpcError)
   }
 
-  revalidatePath('/operator/fleet')
-  revalidatePath('/operator')
+  try {
+    revalidatePath('/operator/fleet')
+    revalidatePath('/operator')
+  } catch {
+    // Graceful fallback outside Next.js request context
+  }
   return { success: true, template }
 }
 

@@ -5,7 +5,68 @@
 
 ---
 
-# October 1, 2026
+# October 14, 2026 — End-to-End Operator Fleet Driver Assignment Workflow
+
+**Date**: October 14, 2026 (2026-10-14)  
+**Milestone**: Operator Fleet Cockpit Driver Assignment & Trip Execution Integrity  
+**Files Modified**:
+- `frontend/src/app/operator/fleet/page.tsx`
+- `frontend/src/app/operator/fleet/FleetClient.tsx`
+- `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/app/driver/page.tsx`
+- `frontend/src/app/operator/fleet/driverValidation.ts` (new)
+- `frontend/src/tests/driverAssignmentFlow.test.ts` (new)
+- `frontend/package.json`
+- `CHANGELOG.md`
+
+## Overview
+Implemented an end-to-end, production-grade Driver Assignment workflow within the Operator Fleet Cockpit of Pather Saathi. Operators can assign verified drivers (`role = 'driver'`) to both Recurring Schedule Templates and individual Daily Departure runs, view assigned driver names with graceful unassigned fallbacks, and reassign drivers dynamically with optimistic UI updates. Materialized rolling schedule runs automatically inherit assigned template drivers, and modifying a template or schedule row automatically propagates driver assignments across upcoming departure runs. The `/driver` dashboard enforces driver-specific query filtering, allowing assigned drivers to securely start and execute trips from the `/driver` HUD with strict database-level authorization.
+
+## 1. Operator Fleet Driver Selection UI & Optimistic Experience
+- **Server-Side Driver Query** (`frontend/src/app/operator/fleet/page.tsx`):
+  - Added server-side retrieval of all active users with `role = 'driver'`, passing them as strongly-typed `DriverUser[]` props to `FleetClient`.
+  - Embedded explicit foreign-key relationships `default_driver:users!recurring_schedule_templates_default_driver_id_fkey` and `driver:users!schedules_driver_id_fkey` to display assigned driver details without PostgREST ambiguity.
+- **Template & Schedule Creation Forms** (`frontend/src/app/operator/fleet/FleetClient.tsx`):
+  - Integrated driver selector dropdowns into both the **Recurring Schedule Template** creation modal and the **Single Schedule Run** creation form.
+  - Defaults to "Unassigned" (`null`), allowing operators to defer driver assignment.
+  - Disabled suspended drivers (`verification_status === 'suspended'`) in all dropdowns with clear `(Suspended)` indicators to prevent invalid assignments.
+- **Optimistic State & Instant Badge Updates**:
+  - Implemented client-side optimistic tracking for `templateDrivers` and `scheduleDrivers` with automatic error rollback, eliminating controlled `<select>` snap-back flicker during async server actions.
+  - Rendered assigned driver badges (`person` icon with name in teal badge) or `Unassigned` fallback badge (`person_off` in muted badge).
+  - Highlighted suspended drivers with amber/red warning badges on cards and table rows.
+
+## 2. Backend & Server Actions Integration
+- **Strict Role & Input Validation** (`frontend/src/app/operator/fleet/driverValidation.ts`):
+  - Enforced server-side UUID format verification (`UUID_REGEX`) and role checks (`role === 'driver'`).
+  - Added checks against suspended drivers (`verification_status !== 'suspended'`).
+  - Safely normalizes null, empty strings, `'unassigned'`, `'none'`, and `'null'` tokens (case-insensitive and trimmed) to `null` to avoid foreign key violations.
+- **Persistence & Bi-Directional Horizon Propagation** (`frontend/src/app/operator/fleet/actions.ts`):
+  - `createRecurringScheduleTemplate`: Extracts and validates `default_driver_id` and persists to `public.recurring_schedule_templates`. Fixed JSON stringified `days_of_week` array parsing from UI modal (`JSON.stringify(selectedDays)`) and zero-padding for single-digit hours (`8:15` -> `08:15:00`). Added strict hour (00-23) and minute (00-59) range validation preventing Postgres out-of-range crashes. Verified route ownership and active non-deleted status, preventing cross-tenant route usage.
+  - `upsertSchedule`: Extracts and validates `driver_id` and persists to `public.schedules`. Supports both standalone schedule creation and existing schedule updates. Added route authorization check, station times hour/minute validation, and guards preventing modification of completed or cancelled schedules.
+  - `assignDriverToTemplate`: Dedicated server action allowing operators to assign or unassign default drivers on recurring templates with operator ownership verification. Added `.is('deleted_at', null)` checks on template and schedules. Automatically propagates driver changes to all upcoming scheduled departures within a 24-hour lookback window (`status = 'scheduled' AND departure_time >= horizonLookback`), ensuring delayed departures from earlier today are also updated.
+  - `assignDriverToSchedule`: Dedicated server action allowing operators to assign or unassign drivers on specific runs with vehicle ownership verification. Added checks rejecting driver reassignment on completed or cancelled trips, and `.is('deleted_at', null)` checks. For runs that belong to a recurring template, automatically synchronizes sibling upcoming scheduled departures and updates the template's `default_driver_id`.
+  - `public.generate_rolling_schedules`: Confirmed propagation of `default_driver_id` from templates to `schedules.driver_id` during 14-day rolling horizon generation.
+
+## 3. Driver Dashboard Visibility & Authorization Integrity
+- **Driver Dashboard Filtering** (`frontend/src/app/driver/page.tsx`):
+  - Scoped schedule retrieval for drivers (`profile.role === 'driver'`) to only show trips assigned directly to them (`driver_id = user.id`) and excluded soft-deleted records (`deleted_at IS NULL`), preventing clutter from other drivers' trips or cancelled runs.
+- **Privilege Escalation Prevention**: Operators cannot assign non-driver accounts (e.g., customers or other operators) as drivers; attempts return validation errors before database writes.
+- **Ownership & Tenant Isolation**: Operators can only assign drivers to vehicles, templates, and routes that they own (`vehicles.owner_id === user.id`, `templates.operator_id === user.id`, and `routes.owner_id === user.id || routes.owner_id IS NULL`).
+- **Atomic Trip Authorization**: Enforced at the database level in `driver_start_trip` RPC. Only the assigned driver (`schedules.driver_id = auth.uid()`) or an authorized operator can transition a schedule to `in_transit`. Unauthorized drivers or passengers are rejected with `"Not authorized for this schedule"`.
+
+## 4. Verification & Testing
+- Added comprehensive automated integration test suite in `frontend/src/tests/driverAssignmentFlow.test.ts` exercising actual server actions with real authenticated operator, non-owner operator, customer, and driver sessions:
+  1. `validateDriverId` validation rules and privilege escalation blocks.
+  2. Operator driver query filtering by `role = 'driver'`.
+  3. Template creation via `createRecurringScheduleTemplate` with JSON array `days_of_week`, single-digit hour padding, hour/minute range bounds (rejecting `'25:00'`), cross-tenant route usage rejection, driver persistence, and unassigned creation.
+  4. Schedule run creation and update via `upsertSchedule`, cross-tenant route rejection, server action checks, and unassigned driver updates.
+  5. Rolling horizon driver propagation, template reassignment synchronization across future runs and delayed today runs, and schedule row series synchronization.
+  6. Driver dashboard visibility filtering and atomic trip start authorization via `driver_start_trip`.
+  7. Safe driver unassignment on templates and schedules via server actions, with guards rejecting driver assignment on completed trips or soft-deleted records.
+- Verified `npm test` passes cleanly (20/20 tests passing).
+- Verified `npm run lint` and `npm run build` succeed with 0 errors and 0 warnings.
+
+---
 
 **Date**: October 1, 2026 (2026-10-01)  
 **Author**: Subinoy Nath

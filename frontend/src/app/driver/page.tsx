@@ -102,7 +102,7 @@ export default function DriverCockpitPage() {
         }
 
         // Fetch schedules assigned to driver or active today
-        const { data: schedulesData, error: schedError } = await supabase
+        let query = supabase
           .from('schedules')
           .select(`
             id,
@@ -125,6 +125,14 @@ export default function DriverCockpitPage() {
             )
           `)
           .in('status', ['scheduled', 'in_transit'])
+          .is('deleted_at', null)
+
+        // Drivers should only see trips assigned to them
+        if (profile?.role === 'driver') {
+          query = query.eq('driver_id', user.id)
+        }
+
+        const { data: schedulesData, error: schedError } = await query
           .order('departure_time', { ascending: true })
           .limit(10)
 

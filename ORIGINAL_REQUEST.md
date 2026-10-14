@@ -252,3 +252,53 @@ A user must be able to track a bus even if they have not booked a ticket for it.
 - [ ] A programmatic test or script verifies that a logged-in user (without bookings) can fetch today's schedules in the hero section.
 - [ ] The test verifies that clicking the track button for a schedule routes the user to the `/bookings/track/[scheduleId]` page successfully.
 - [ ] The feature is fully functional in the browser without breaking existing booking flows.
+
+
+## 2026-10-14T06:06:31Z
+
+This is a single self-contained fix; keep it small and focused.
+
+CRITICAL DIRECTIVE: This is a security and production-grade implementation. Enforce strict input validation, prevent SQL/RLS privilege escalation, ensure type-safety, handle network/database edge-cases gracefully, and verify all permission checks.
+
+Implement an end-to-end Driver Assignment workflow in the Operator Fleet Cockpit of Pather Saathi, enabling fleet operators to assign verified drivers to both Recurring Schedule Templates and individual Daily Departure runs with driver selection UI, backend persistence, documentation, and verification.
+
+Working directory: /home/biswajyoti-nath/Projects/pathersaathi
+Integrity mode: development
+
+## Requirements
+
+### R1. Operator Fleet Driver Selection UI
+In `frontend/src/app/operator/fleet/page.tsx` and `FleetClient.tsx`:
+- Fetch all users with `role = 'driver'` server-side and pass them to `FleetClient`.
+- Add an intuitive driver selector dropdown to both the **Recurring Schedule Template** creation modal and the **Single Schedule Run** creation form.
+- Display the assigned driver's name on template cards and daily departure run cards. Support an "Unassigned" default option.
+
+### R2. Backend & Server Actions Integration
+In `frontend/src/app/operator/fleet/actions.ts`:
+- Update `createRecurringScheduleTemplate` and `upsertSchedule` to receive and persist `default_driver_id` and `driver_id` respectively to the database (`public.recurring_schedule_templates` and `public.schedules`).
+- Ensure null/unassigned driver values are handled safely without breaking constraints or foreign keys.
+- Validate server-side that any assigned `driver_id` belongs to a valid user with `role = 'driver'`.
+
+### R3. Documentation & Verification
+- Create an automated test verifying the driver assignment flow and driver visibility in `frontend/src/tests/`.
+- Update `CHANGELOG.md` with a clean summary of the feature, files modified, and security implications.
+- Ensure the project builds cleanly without TypeScript or ESLint errors.
+
+## Acceptance Criteria
+
+### UI & Usability
+- [ ] Operator Fleet Cockpit displays all verified drivers in a dropdown when creating a Recurring Template.
+- [ ] Operator Fleet Cockpit displays all verified drivers in a dropdown when creating a Daily Schedule Run.
+- [ ] Daily runs and template cards render the assigned driver's name (or "Unassigned" badge if none).
+
+### Functional & Security Integrity
+- [ ] Saving a template persists `default_driver_id` in `public.recurring_schedule_templates`.
+- [ ] Saving a schedule persists `driver_id` in `public.schedules`.
+- [ ] When rolling schedules generate concrete runs, the assigned `default_driver_id` from the template is propagated to `schedules.driver_id`.
+- [ ] An assigned driver can start the trip from `/driver` without authorization failure.
+- [ ] Unauthorized users or drivers cannot start trips for schedules they are not assigned to.
+
+### Build & Verification
+- [ ] `npm run build` inside `frontend/` succeeds with exit code 0 and zero lint/type errors.
+- [ ] Automated integration test passes cleanly.
+- [ ] `CHANGELOG.md` includes the new milestone entry.

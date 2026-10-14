@@ -117,6 +117,16 @@ export default async function FleetPage() {
     .is('deleted_at', null)
     .order('name')
 
+  // 5b. Fetch all users with role = 'driver' for operator assignment
+  const { data: rawDrivers } = await supabase
+    .from('users')
+    .select('id, name, phone_number, email, verification_status')
+    .eq('role', 'driver')
+    .is('deleted_at', null)
+    .order('name', { ascending: true })
+
+  const drivers = rawDrivers || []
+
   // 6. Fetch recurring schedule templates for operator
   const { data: templatesData } = await supabase
     .from('recurring_schedule_templates')
@@ -134,12 +144,14 @@ export default async function FleetPage() {
       is_paused,
       pause_reason,
       paused_until,
+      station_times,
       created_at,
       vehicles ( name, registration_number, capacity_seats ),
       routes (
         origin:locations!routes_origin_id_fkey ( name ),
         destination:locations!routes_destination_id_fkey ( name )
-      )
+      ),
+      default_driver:users!recurring_schedule_templates_default_driver_id_fkey ( id, name, phone_number, role )
     `)
     .eq('operator_id', user.id)
     .is('deleted_at', null)
@@ -167,13 +179,15 @@ export default async function FleetPage() {
         template_id,
         vehicle_id,
         route_id,
+        driver_id,
         station_times,
         vehicles ( name, registration_number ),
         routes (
           origin:locations!routes_origin_id_fkey ( name ),
           destination:locations!routes_destination_id_fkey ( name )
         ),
-        recurring_schedule_templates ( days_of_week )
+        recurring_schedule_templates ( days_of_week ),
+        driver:users!schedules_driver_id_fkey ( id, name, phone_number, role )
       `)
       .in('vehicle_id', vehicleIds)
       .is('deleted_at', null)
@@ -242,6 +256,7 @@ export default async function FleetPage() {
             locations={locations || []}
             templates={templatesData || []}
             schedules={schedules}
+            drivers={drivers}
             isVerified={profile?.verification_status === 'verified'}
           />
         </main>

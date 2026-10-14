@@ -1,36 +1,49 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Pather Saathi — Frontend Application
 
-## Getting Started
+Modern transit and fleet management frontend for Barak Valley, Assam, built with Next.js 16 (App Router), React 19, Tailwind CSS v4, and Supabase.
 
-First, run the development server:
+## Architecture & Features
+
+- **Passenger Portal**: Route search, seat selection, booking ledger, dynamic fares, and whole-vehicle charter requests.
+- **Open Live Bus Tracking**: Real-time Leaflet map tracking powered by Supabase Realtime, OSRM road snapping, and hybrid satellite view toggle. Accessible directly from the homepage hero and booking pages.
+- **Operator Fleet Cockpit (`/operator/fleet`)**:
+  - Vehicle management with AC / Non-AC flags and maintenance tracking.
+  - Multi-tenant and global route configuration with intermediate station stops.
+  - Recurring schedule templates and automated 14-day rolling schedule generation.
+  - **Driver Assignment**: Operators can assign verified drivers (`role = 'driver'`) to templates and individual departure runs with live driver status badges and safe unassignment fallbacks.
+- **Driver Cabin HUD (`/driver`)**:
+  - High-contrast, OLED-friendly low-literacy driver interface.
+  - Simplified phone/email and 4-digit PIN authentication (`/driver/login`).
+  - Active trip HUD with Web Screen Wake Lock, acoustic cues (Web Audio API), offline GPS buffering (IndexedDB ring buffer), and 2-second hold-to-end trip safety gesture.
+
+## Development
 
 ```bash
+# Install dependencies
+npm install
+
+# Start development server
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+App runs on `http://localhost:3000`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Testing & Quality Gates
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+# Run unit and integration tests (including driver assignment & phone normalization)
+npm test
 
-## Learn More
+# Run ESLint validation
+npm run lint
 
-To learn more about Next.js, take a look at the following resources:
+# Production build verification (Turbopack)
+npm run build
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Security & Access Control
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Identity verified strictly server-side using `supabase.auth.getUser()`.
+- Role-Based Access Control (RBAC): `customer`, `operator`, `driver`, `admin`.
+- Server actions enforce strict tenant boundaries and driver role verification (`driverValidation.ts`).
+- Upstash Redis sliding window rate-limiting on booking creation with graceful degradation.

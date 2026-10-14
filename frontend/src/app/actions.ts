@@ -377,9 +377,9 @@ export async function createWholeVehicleBooking(formData: FormData) {
       vehicle_names: vehicleNames,
       message: 'Whole vehicle booking submitted!'
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('CRITICAL ERROR inside createWholeVehicleBooking:', err);
-    return { success: false, error: 'SERVER ERROR: ' + (err?.message || String(err)) };
+    return { success: false, error: 'SERVER ERROR: ' + (err instanceof Error ? err.message : String(err)) };
   }
 }
 
@@ -404,7 +404,7 @@ export interface TodayScheduleItem {
     features?: string | null
     is_ac?: boolean
   } | null
-  station_times?: any[] | null
+  station_times?: Array<{ name: string; stop_order: number; time: string }> | null
   routes: {
     id?: string
     distance_km: number | null

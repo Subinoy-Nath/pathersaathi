@@ -13,11 +13,28 @@ import {
   pauseScheduleRun,
   resumeScheduleRun,
   triggerRollingSchedules,
-  clearAllScheduledRuns,
-  deleteScheduleRun
+  deleteScheduleRun,
+  assignDriverToSchedule,
+  assignDriverToTemplate,
 } from './actions'
 import Image from 'next/image'
 import Link from 'next/link'
+
+export type DriverUser = {
+  id: string
+  name: string
+  phone_number?: string | null
+  email?: string | null
+  verification_status?: string | null
+}
+
+export type RouteStopItem = {
+  id?: string
+  location_id?: string | null
+  custom_name?: string | null
+  stop_order?: number
+  locations?: { name: string } | null
+}
 
 type FleetClientProps = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -34,6 +51,7 @@ type FleetClientProps = {
   templates: any[]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   schedules: any[]
+  drivers: DriverUser[]
   isVerified: boolean
 }
 
@@ -64,6 +82,7 @@ export default function FleetClient({
   locations,
   templates,
   schedules,
+  drivers = [],
   isVerified,
 }: FleetClientProps) {
   const router = useRouter()
@@ -107,6 +126,7 @@ export default function FleetClient({
   const [templateDurationMins, setTemplateDurationMins] = useState(120)
   const [templateBaseFare, setTemplateBaseFare] = useState(120)
   const [templateTotalSeats, setTemplateTotalSeats] = useState(32)
+  const [templateDriverId, setTemplateDriverId] = useState('')
 
   // Deduplicate schedules by template_id so we only show one "Runs Daily" row instead of 14 future instances
   const uniqueSchedules = useMemo(() => {
@@ -126,6 +146,19 @@ export default function FleetClient({
   const schedulesPerPage = 10
   const totalSchedulePages = Math.ceil(uniqueSchedules.length / schedulesPerPage)
   const paginatedSchedules = uniqueSchedules.slice((schedulePage - 1) * schedulesPerPage, schedulePage * schedulesPerPage)
+
+  const [templateDrivers, setTemplateDrivers] = useState<Record<string, string | null>>({})
+  const [scheduleDrivers, setScheduleDrivers] = useState<Record<string, string | null>>({})
+
+  const [prevTemplates, setPrevTemplates] = useState(templates)
+  const [prevSchedules, setPrevSchedules] = useState(schedules)
+
+  if (templates !== prevTemplates || schedules !== prevSchedules) {
+    setPrevTemplates(templates)
+    setPrevSchedules(schedules)
+    setTemplateDrivers({})
+    setScheduleDrivers({})
+  }
 
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<{ success?: boolean; error?: string } | null>(null)
@@ -166,31 +199,6 @@ export default function FleetClient({
         setNewRouteStops([])
         router.refresh()
       }
-    } catch {
-      setResult({ error: 'An unexpected error occurred.' })
-    }
-    setLoading(false)
-  }
-
-  // Combined: create route then immediately save its stops
-  const handleRouteWithStopsSubmit = async (formData: FormData) => {
-    setLoading(true)
-    setResult(null)
-    try {
-      const res = await upsertRoute(formData)
-      if (!res.success) {
-        setResult(res)
-        setLoading(false)
-        return
-      }
-
-      // If there are stops, re-fetch the freshly created route to get its id.
-      // We do this by refreshing — stops will be saved on a second pass
-      // via the per-card editor instead, so just reset for now.
-      setShowRouteForm(false)
-      setNewRouteStops([])
-      router.refresh()
-      setResult({ success: true })
     } catch {
       setResult({ error: 'An unexpected error occurred.' })
     }
@@ -250,15 +258,101 @@ export default function FleetClient({
       formData.set('base_fare', String(templateBaseFare))
       formData.set('total_seats', String(templateTotalSeats))
       formData.set('days_of_week', JSON.stringify(selectedDays))
+      if (templateDriverId) {
+        formData.set('default_driver_id', templateDriverId)
+      }
 
       const res = await createRecurringScheduleTemplate(formData)
       setResult(res)
       if (res.success) {
         setShowTemplateModal(false)
+        setTemplateDriverId('')
         router.refresh()
       }
     } catch {
       setResult({ error: 'Failed to create template.' })
+    }
+    setLoading(false)
+  }
+
+  const handleAssignDriver = async (scheduleId: string, driverId: string | null) => {
+    const sched = schedules.find(s => s.id === scheduleId)
+    const prevScheduleDrivers = { ...scheduleDrivers }
+    const prevTemplateDriver = sched?.template_id
+      ? (templateDrivers[sched.template_id] !== undefined ? templateDrivers[sched.template_id] : templates.find(t => t.id === sched.template_id)?.default_driver_id || null)
+      : null
+
+    setScheduleDrivers(prev => {
+      const next = { ...prev, [scheduleId]: driverId }
+      if (sched?.template_id) {
+        schedules.forEach(s => {
+          if (s.template_id === sched.template_id) {
+            next[s.id] = driverId
+          }
+        })
+      }
+      return next
+    })
+
+    if (sched?.template_id) {
+      setTemplateDrivers(prev => ({ ...prev, [sched.template_id]: driverId }))
+    }
+
+    setLoading(true)
+    setResult(null)
+    try {
+      const res = await assignDriverToSchedule(scheduleId, driverId)
+      setResult(res)
+      if (res.success) {
+        router.refresh()
+      } else {
+        setScheduleDrivers(prevScheduleDrivers)
+        if (sched?.template_id) {
+          setTemplateDrivers(prev => ({ ...prev, [sched.template_id]: prevTemplateDriver }))
+        }
+      }
+    } catch {
+      setScheduleDrivers(prevScheduleDrivers)
+      if (sched?.template_id) {
+        setTemplateDrivers(prev => ({ ...prev, [sched.template_id]: prevTemplateDriver }))
+      }
+      setResult({ error: 'Failed to assign driver.' })
+    }
+    setLoading(false)
+  }
+
+  const handleAssignDriverToTemplate = async (templateId: string, driverId: string | null) => {
+    const prevTemplateDriver = templateDrivers[templateId] !== undefined
+      ? templateDrivers[templateId]
+      : templates.find(t => t.id === templateId)?.default_driver_id || null
+    const prevScheduleDrivers = { ...scheduleDrivers }
+
+    setTemplateDrivers(prev => ({ ...prev, [templateId]: driverId }))
+    setScheduleDrivers(prev => {
+      const next = { ...prev }
+      schedules.forEach(s => {
+        if (s.template_id === templateId) {
+          next[s.id] = driverId
+        }
+      })
+      return next
+    })
+
+    setLoading(true)
+    setResult(null)
+    try {
+      const res = await assignDriverToTemplate(templateId, driverId)
+      setResult(res)
+      if (res.success) {
+        router.refresh()
+      } else {
+        setTemplateDrivers(prev => ({ ...prev, [templateId]: prevTemplateDriver }))
+        setScheduleDrivers(prevScheduleDrivers)
+      }
+    } catch {
+      setTemplateDrivers(prev => ({ ...prev, [templateId]: prevTemplateDriver }))
+      setScheduleDrivers(prevScheduleDrivers)
+      setResult({ error: 'Failed to assign driver to template.' })
     }
     setLoading(false)
   }
@@ -360,24 +454,6 @@ export default function FleetClient({
     setLoading(false)
   }
 
-  const handleClearAllSchedules = async () => {
-    if (!window.confirm('Are you sure you want to clear ALL scheduled departures from the fleet? This action will remove all scheduled runs.')) {
-      return
-    }
-    setLoading(true)
-    setResult(null)
-    try {
-      const res = await clearAllScheduledRuns()
-      setResult(res)
-      if (res.success) {
-        router.refresh()
-      }
-    } catch {
-      setResult({ error: 'Failed to clear scheduled runs.' })
-    }
-    setLoading(false)
-  }
-
   const handleDeleteSchedule = async (scheduleId: string) => {
     if (!window.confirm('Are you sure you want to delete this scheduled run?')) {
       return
@@ -400,12 +476,10 @@ export default function FleetClient({
     setSingleSchedRouteId(routeId)
     const route = allRoutes.find((r) => r.id === routeId)
     if (!route) { setStationTimes([]); return }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const stops = (route.route_stops || []).sort((a: any, b: any) => a.stop_order - b.stop_order)
+    const stops: RouteStopItem[] = ((route.route_stops as RouteStopItem[]) || []).sort((a, b) => (a.stop_order ?? 0) - (b.stop_order ?? 0))
     setStationTimes([
       { name: route.origin?.name || 'Origin', stop_order: 0, time: '' },
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .../* eslint-disable-next-line @typescript-eslint/no-explicit-any */ stops.map((s: any, i: number) => ({
+      ...stops.map((s, i: number) => ({
         name: s.locations?.name || s.custom_name || `Stop ${i + 1}`,
         stop_order: i + 1,
         time: '',
@@ -648,6 +722,61 @@ export default function FleetClient({
                           </div>
                         </div>
 
+                        {/* Assigned Driver Badge & Selector */}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between text-xs py-2 px-3 bg-[#f8fafb] rounded-xl border border-[#bfc9c4]/20 gap-2">
+                          <span className="text-[#707975] font-medium flex items-center gap-1.5 shrink-0">
+                            <span className="material-symbols-outlined text-[16px] text-[#00342b]">badge</span>
+                            Assigned Driver:
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {(() => {
+                              const assignedDriverId = templateDrivers[t.id] !== undefined ? templateDrivers[t.id] : t.default_driver_id
+                              const assignedDriverObj = drivers.find(d => d.id === assignedDriverId)
+                              const driverName = assignedDriverObj?.name || (t.default_driver_id === assignedDriverId ? t.default_driver?.name : null)
+                              const isDriverSuspended = assignedDriverObj?.verification_status === 'suspended'
+                              const isDriverKnown = !assignedDriverId || drivers.some(d => d.id === assignedDriverId)
+
+                              return (
+                                <>
+                                  {driverName ? (
+                                    <span className={`font-bold flex items-center gap-1 px-2.5 py-0.5 rounded-full ${isDriverSuspended ? 'bg-red-100 text-red-800' : 'bg-[#afefdd] text-[#00342b]'}`}>
+                                      <span className="material-symbols-outlined text-[14px]">{isDriverSuspended ? 'warning' : 'person'}</span>
+                                      {driverName}{isDriverSuspended ? ' (Suspended)' : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold text-[#707975] bg-[#e1e3e4] px-2.5 py-0.5 rounded-full text-[11px] flex items-center gap-1">
+                                      <span className="material-symbols-outlined text-[12px]">person_off</span>
+                                      Unassigned
+                                    </span>
+                                  )}
+                                  <select
+                                    value={assignedDriverId || ''}
+                                    onChange={(e) => handleAssignDriverToTemplate(t.id, e.target.value || null)}
+                                    disabled={loading}
+                                    className="text-[11px] bg-white border border-[#bfc9c4]/60 rounded-lg px-2 py-1 text-[#3f4945] font-medium outline-none focus:ring-1 focus:ring-[#00affe] max-w-[140px] truncate cursor-pointer hover:border-[#00affe]"
+                                    title="Change default driver for this template"
+                                  >
+                                    <option value="">Unassigned</option>
+                                    {!isDriverKnown && (
+                                      <option value={assignedDriverId!} disabled>
+                                        {driverName || 'Previous Driver'} (Inactive)
+                                      </option>
+                                    )}
+                                    {drivers.map(d => {
+                                      const isSuspended = d.verification_status === 'suspended'
+                                      return (
+                                        <option key={d.id} value={d.id} disabled={isSuspended}>
+                                          {d.name}{d.phone_number ? ` (${d.phone_number})` : ''}{isSuspended ? ' (Suspended)' : d.verification_status === 'verified' ? ' • Verified' : ''}
+                                        </option>
+                                      )
+                                    })}
+                                  </select>
+                                </>
+                              )
+                            })()}
+                          </div>
+                        </div>
+
                         {/* Pause reason display */}
                         {isPaused && t.pause_reason && (
                           <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
@@ -751,6 +880,23 @@ export default function FleetClient({
                       className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all text-[#191c1d]"
                     />
                   </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-[#3f4945] mb-2">Assigned Driver</label>
+                    <select
+                      name="driver_id"
+                      className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all text-[#191c1d]"
+                    >
+                      <option value="">Unassigned</option>
+                      {drivers.map(d => {
+                        const isSuspended = d.verification_status === 'suspended'
+                        return (
+                          <option key={d.id} value={d.id} disabled={isSuspended}>
+                            {d.name}{d.phone_number ? ` (${d.phone_number})` : ''}{isSuspended ? ' (Suspended)' : d.verification_status === 'verified' ? ' • Verified' : ''}
+                          </option>
+                        )
+                      })}
+                    </select>
+                  </div>
                 </div>
 
                 {/* Per-station time inputs — shown after a route is selected */}
@@ -837,6 +983,7 @@ export default function FleetClient({
                         <th className="px-6 py-4 text-sm text-[#00342b] font-bold">Vehicle</th>
                         <th className="px-6 py-4 text-sm text-[#00342b] font-bold">Route & Station Times</th>
                         <th className="px-6 py-4 text-sm text-[#00342b] font-bold">Schedule</th>
+                        <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center">Driver</th>
                         <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center">Seats</th>
                         <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center">Status</th>
                         <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center">Actions</th>
@@ -961,6 +1108,57 @@ export default function FleetClient({
                                         </span>
                                       )
                                     })}
+                                  </div>
+                                )
+                              })()}
+                            </td>
+
+                            {/* Driver */}
+                            <td className="px-0 md:px-6 py-3 md:py-4 text-left md:text-center block md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
+                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Driver</div>
+                              {(() => {
+                                const assignedDriverId = scheduleDrivers[s.id] !== undefined ? scheduleDrivers[s.id] : s.driver_id
+                                const assignedDriverObj = drivers.find(d => d.id === assignedDriverId)
+                                const driverName = assignedDriverObj?.name || (s.driver_id === assignedDriverId ? s.driver?.name : null)
+                                const isDriverSuspended = assignedDriverObj?.verification_status === 'suspended'
+                                const isDriverKnown = !assignedDriverId || drivers.some(d => d.id === assignedDriverId)
+
+                                return (
+                                  <div className="flex flex-col items-start md:items-center gap-1.5">
+                                    {driverName ? (
+                                      <span className={`inline-flex items-center gap-1 font-bold px-2.5 py-0.5 rounded-full text-xs ${isDriverSuspended ? 'bg-red-100 text-red-800' : 'bg-[#afefdd] text-[#00342b]'}`}>
+                                        <span className="material-symbols-outlined text-[14px]">{isDriverSuspended ? 'warning' : 'person'}</span>
+                                        {driverName}{isDriverSuspended ? ' (Suspended)' : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 font-medium text-[#707975] bg-[#e1e3e4] px-2.5 py-0.5 rounded-full text-xs">
+                                        <span className="material-symbols-outlined text-[14px]">person_off</span>
+                                        Unassigned
+                                      </span>
+                                    )}
+                                    {/* Inline driver assignment selector */}
+                                    <select
+                                      value={assignedDriverId || ''}
+                                      onChange={(e) => handleAssignDriver(s.id, e.target.value || null)}
+                                      disabled={loading}
+                                      className="text-[11px] bg-white border border-[#bfc9c4]/60 rounded-lg px-2 py-1 text-[#3f4945] font-medium outline-none focus:ring-1 focus:ring-[#00affe] max-w-[140px] truncate cursor-pointer hover:border-[#00affe]"
+                                      title="Change assigned driver"
+                                    >
+                                      <option value="">Unassigned</option>
+                                      {!isDriverKnown && (
+                                        <option value={assignedDriverId!} disabled>
+                                          {driverName || 'Previous Driver'} (Inactive)
+                                        </option>
+                                      )}
+                                      {drivers.map(d => {
+                                        const isSuspended = d.verification_status === 'suspended'
+                                        return (
+                                          <option key={d.id} value={d.id} disabled={isSuspended}>
+                                            {d.name}{d.phone_number ? ` (${d.phone_number})` : ''}{isSuspended ? ' (Suspended)' : d.verification_status === 'verified' ? ' • Verified' : ''}
+                                          </option>
+                                        )
+                                      })}
+                                    </select>
                                   </div>
                                 )
                               })()}
@@ -1339,8 +1537,7 @@ export default function FleetClient({
             </div>
             <div className="divide-y divide-[#bfc9c4]/20">
               {ownedRoutes.map((r) => {
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const stops: any[] = (r.route_stops || []).sort((a: any, b: any) => a.stop_order - b.stop_order)
+                const stops: RouteStopItem[] = ((r.route_stops as RouteStopItem[]) || []).sort((a, b) => (a.stop_order ?? 0) - (b.stop_order ?? 0))
                 const isEditingThisRoute = editStopsRouteId === r.id
 
                 return (
@@ -1363,7 +1560,7 @@ export default function FleetClient({
                             } else {
                               setEditStopsRouteId(r.id)
                               setEditingStops(
-                                /* eslint-disable-next-line @typescript-eslint/no-explicit-any */ stops.map((s: any) => ({
+                                stops.map((s) => ({
                                   location_id: s.location_id || null,
                                   custom_name: s.locations?.name || s.custom_name || '',
                                 }))
@@ -1388,7 +1585,7 @@ export default function FleetClient({
                     {!isEditingThisRoute && stops.length > 0 && (
                       <div className="px-6 pb-4 flex flex-wrap items-center gap-1 text-sm">
                         <span className="text-[#00342b] font-semibold">{r.origin?.name}</span>
-                        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */ stops.map((s: any, idx: number) => (
+                        {stops.map((s, idx: number) => (
                           <span key={idx} className="flex items-center gap-1">
                             <span className="text-[#bfc9c4]">→</span>
                             <span className="bg-[#f2f4f5] text-[#3f4945] px-2.5 py-0.5 rounded-full text-xs font-semibold border border-[#bfc9c4]/30">
@@ -1541,8 +1738,7 @@ export default function FleetClient({
             </div>
             <div className="space-y-3 pt-1">
               {globalRoutes.map((r) => {
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const stops: any[] = (r.route_stops || []).sort((a: any, b: any) => a.stop_order - b.stop_order)
+                const stops: RouteStopItem[] = ((r.route_stops as RouteStopItem[]) || []).sort((a, b) => (a.stop_order ?? 0) - (b.stop_order ?? 0))
                 return (
                   <div key={r.id} className="bg-white rounded-2xl border border-[#bfc9c4]/30 px-6 py-5 hover:bg-[#f8fafb] hover:shadow-sm transition-all opacity-80">
                     {/* Route header */}
@@ -1568,7 +1764,7 @@ export default function FleetClient({
                         <span className="bg-[#00342b] text-white px-2.5 py-1 rounded-full font-bold shrink-0">
                           {r.origin?.name}
                         </span>
-                        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */ stops.map((s: any, idx: number) => (
+                        {stops.map((s, idx: number) => (
                           <span key={idx} className="flex items-center gap-1">
                             <span className="text-[#bfc9c4] font-bold">→</span>
                             <span className="bg-[#f2f4f5] text-[#3f4945] px-2.5 py-1 rounded-full font-semibold border border-[#bfc9c4]/30">
@@ -1768,6 +1964,31 @@ export default function FleetClient({
                     placeholder="32"
                   />
                 </div>
+              </div>
+
+              {/* Default Assigned Driver */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">
+                  8. Default Assigned Driver (Optional)
+                </label>
+                <select
+                  value={templateDriverId}
+                  onChange={(e) => setTemplateDriverId(e.target.value)}
+                  className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 text-sm font-semibold text-[#191c1d]"
+                >
+                  <option value="">Unassigned</option>
+                  {drivers.map(d => {
+                    const isSuspended = d.verification_status === 'suspended'
+                    return (
+                      <option key={d.id} value={d.id} disabled={isSuspended}>
+                        {d.name}{d.phone_number ? ` (${d.phone_number})` : ''}{isSuspended ? ' (Suspended)' : d.verification_status === 'verified' ? ' • Verified' : ''}
+                      </option>
+                    )
+                  })}
+                </select>
+                <p className="text-[11px] text-[#707975] mt-1">
+                  The selected driver will automatically be assigned to all 14-day rolling departures generated from this template.
+                </p>
               </div>
 
               <div className="flex justify-end gap-3 pt-4 border-t border-[#bfc9c4]/20">

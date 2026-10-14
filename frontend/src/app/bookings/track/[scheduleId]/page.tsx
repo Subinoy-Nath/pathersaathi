@@ -155,9 +155,9 @@ export default function PassengerTrackBusPage({
           const isAC: boolean = v?.is_ac === true || isACFromFeatures
 
           // Resolve intermediate stops: sort by stop_order, resolve name
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const rawStops: RouteStop[] = ((r?.route_stops as any[]) || [])
-            .map((s: any) => ({
+          const routeStopsList = (r?.route_stops as Array<{ stop_order: number; location?: { name: string }; custom_name?: string }>) || []
+          const rawStops: RouteStop[] = routeStopsList
+            .map((s) => ({
               stop_order: s.stop_order,
               name: s.location?.name || s.custom_name || `Stop ${s.stop_order}`
             }))
@@ -370,9 +370,7 @@ export default function PassengerTrackBusPage({
             const destination = stops[stops.length - 1]
             const intermediates = stops.slice(1, -1)
 
-            const StopRow = ({ stop, isFirst, isLast, showConnector }: {
-              stop: Stop; isFirst: boolean; isLast: boolean; showConnector: boolean
-            }) => {
+            const renderStopRow = (stop: Stop, isFirst: boolean, isLast: boolean, showConnector: boolean) => {
               const dotCls = isFirst
                 ? 'bg-[#004D40] border-[#004D40]'
                 : isLast
@@ -420,7 +418,7 @@ export default function PassengerTrackBusPage({
             return (
               <div className="flex flex-col">
                 {/* Always show origin */}
-                <StopRow stop={origin} isFirst={true} isLast={false} showConnector={true} />
+                {renderStopRow(origin, true, false, true)}
 
                 {/* Intermediate stops — toggle */}
                 {intermediates.length > 0 && (
@@ -439,13 +437,9 @@ export default function PassengerTrackBusPage({
                     {stopsOpen && (
                       <div className="flex flex-col ml-0">
                         {intermediates.map((stop, i) => (
-                          <StopRow
-                            key={i}
-                            stop={stop}
-                            isFirst={false}
-                            isLast={false}
-                            showConnector={true}
-                          />
+                          <div key={i}>
+                            {renderStopRow(stop, false, false, true)}
+                          </div>
                         ))}
                       </div>
                     )}
@@ -463,7 +457,7 @@ export default function PassengerTrackBusPage({
                 )}
 
                 {/* Always show destination */}
-                <StopRow stop={destination} isFirst={false} isLast={true} showConnector={false} />
+                {renderStopRow(destination, false, true, false)}
               </div>
             )
           })()}

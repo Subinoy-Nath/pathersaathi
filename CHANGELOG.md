@@ -5,6 +5,233 @@
 
 ---
 
+# December 18, 2026 — Live Driver Bus Coordinate Sync & Map Bus Icon Marker
+
+**Date**: December 18, 2026 (2026-12-18)  
+**Author**: Subinoy Nath  
+**Milestone**: Passenger Live Map Telemetry Reliability & Bus Marker Visual Upgrade  
+**Files Modified**:
+- `frontend/src/hooks/useLiveBusTracking.ts`
+- `frontend/src/components/map/LeafletMapInner.tsx`
+
+## Overview
+Improved real-time passenger tracking reliability by pairing Supabase Realtime updates with a 5-second fallback polling loop, widening stale-signal tolerance to 90 seconds, keeping the map camera aligned with moving buses, and replacing the generic car marker SVG with a dedicated bus icon.
+
+## Changes Implemented
+- **Hybrid Realtime + Fallback Polling** (`frontend/src/hooks/useLiveBusTracking.ts`):
+  - Memoized the Supabase browser client with `useMemo` and stabilized the Realtime channel name (`live-bus-${scheduleId}`).
+  - Added a 5-second visibility-aware polling fallback (`POLL_INTERVAL_MS = 5000`) querying `schedules` (`status`, `pause_reason`) and the latest `trip_locations` point so updates recover seamlessly if a WebSocket stalls or connects late.
+  - Deduplicated incoming points via `lastRecordedAtRef` and extended the live signal staleness window from 45s to 90s (`LIVE_STALE_SECONDS = 90`).
+  - Stopped polling automatically once a trip reaches `completed` or `cancelled`.
+- **Bus Icon Marker & Live Map UX** (`frontend/src/components/map/LeafletMapInner.tsx`):
+  - Replaced the car-shaped SVG inside the rotating vehicle marker with a bus SVG (`aria-label="Bus"`), preserving heading rotation and live/paused color indicators (`#00E676` / `#FFB300`).
+  - Kept marker popup content dynamically synced on every telemetry update (`setPopupContent`) and auto-panned the map whenever the bus moves outside the current viewport bounds.
+
+---
+
+# December 17, 2026 — Driver Phone GPS Live Location Sharing for Allotted Buses
+
+**Date**: December 17, 2026 (2026-12-17)  
+**Author**: Subinoy Nath  
+**Milestone**: Cockpit & Active Trip Phone GPS Broadcasting for Allotted Buses  
+**Files Modified**:
+- `frontend/src/app/driver/page.tsx`
+- `frontend/src/app/driver/trip/[scheduleId]/page.tsx`
+- `frontend/src/app/driver/loading.tsx` (new)
+- `frontend/src/hooks/useDriverLocation.ts`
+- `frontend/src/hooks/useScreenWakeLock.ts`
+
+## Overview
+Enabled drivers to broadcast live phone GPS coordinates directly from both the Driver Cockpit (`/driver`) and the active trip HUD (`/driver/trip/[scheduleId]`) for any bus allotted to them (`vehicles.assigned_driver_id`), with instant manual location push, quick status note reporting, ping counters, and smoother hydration/loading behavior.
+
+## Changes Implemented
+- **Allotted-Bus Cockpit & Direct GPS Sharing** (`frontend/src/app/driver/page.tsx`):
+  - Added allotted vehicle awareness (`assigned_driver_id`) and integrated `useDriverLocation` directly into the cockpit so drivers can start/stop live GPS sharing for their active allotted bus without friction.
+  - Replaced ad-hoc browser global state checks for Wake Lock and online status with hydration-safe `useSyncExternalStore` hooks.
+  - Triggered `revalidateTrackingSchedules()` on state changes so passenger tracking views reflect live runs promptly.
+- **Active Trip HUD Enhancements** (`frontend/src/app/driver/trip/[scheduleId]/page.tsx`):
+  - Resolved driver identity from both `schedule.driver_id` and `vehicle.assigned_driver_id` and auto-started GPS tracking once allotted schedule data loads.
+  - Switched quick status actions (e.g., Rest Stop / Traffic Delay) to the `driver_post_status_note` `SECURITY DEFINER` RPC.
+  - Surfaced live ping count, last-sync timer, bilingual GPS status indicators, coordinate readout, and an explicit button calling `sendCurrentLocationNow()`.
+- **GPS Watcher Resilience** (`frontend/src/hooks/useDriverLocation.ts`):
+  - Added `pingCount` tracking, memoized Supabase client initialization, and an `idsRef` guard to prevent stale closures.
+  - Added `sendCurrentLocationNow()` for immediate one-tap GPS transmission and made `startTracking()` idempotent with an initial `getCurrentPosition` fix before attaching `watchPosition`.
+  - Relaxed `maxAccuracyThreshold` (default `1000`m in hook / `250`m interface note) for smoother real-world mobile GPS locks while preserving Haversine distance filtering and offline replay.
+- **Hydration & Loading Polish** (`frontend/src/hooks/useScreenWakeLock.ts`, `frontend/src/app/driver/loading.tsx`):
+  - Migrated Wake Lock feature detection in `useScreenWakeLock` to `useSyncExternalStore` to eliminate SSR hydration mismatches.
+  - Added a dedicated OLED dark-theme skeleton loader for `/driver`.
+
+---
+
+# December 16, 2026 — Booking Availability Controls, Realtime Schedule Sorting & Gated Track Buttons
+
+**Date**: December 16, 2026 (2026-12-16)  
+**Author**: Subinoy Nath  
+**Milestone**: Live Booking Governance, Real-Time Schedule Ordering & Telemetry-Gated Tracking CTAs  
+**Files Modified**:
+- `frontend/src/lib/scheduleSorting.ts` (new)
+- `frontend/src/app/page.tsx`
+- `frontend/src/app/HomeClient.tsx`
+- `frontend/src/app/actions.ts`
+- `frontend/src/app/bookings/page.tsx`
+
+## Overview
+Connected homepage and server-action booking flows to live `platform_settings` toggles, added real-time serial schedule sorting so active and soonest-departing buses always appear first, cached homepage public data fetches, and gated "Track Bus Live" buttons to schedules that actually have live GPS telemetry.
+
+## Changes Implemented
+- **Real-Time Serial Schedule Sorter** (`frontend/src/lib/scheduleSorting.ts`):
+  - Added `sortSchedulesByRealtime(schedules, nowMs)` ordering runs by priority tier: `in_transit` -> `boarding` -> upcoming `scheduled` -> upcoming `paused` -> past `paused` -> earlier-today runs, sorted ascending by `departure_time` within each tier.
+- **Booking Controls & Live Tracking Flags** (`frontend/src/app/actions.ts`):
+  - Enforced `ticket_booking_enabled` and `whole_bus_booking_enabled` checks inside server actions using platform settings before accepting bookings.
+  - Added `getTodayIstRange()` and `revalidateTrackingSchedules()` (calling `updateTag('schedules')`).
+  - Enriched `getTodaySchedules()` with `has_live_location` derived from `trip_locations` and sorted results via `sortSchedulesByRealtime`.
+- **Homepage Performance & UI Enforcement** (`frontend/src/app/page.tsx`, `frontend/src/app/HomeClient.tsx`):
+  - Replaced direct uncached homepage queries with `getCachedLocations`, `getCachedActiveVehicles`, `getCachedActiveBroadcasts`, `getCachedAuthSession`, `getCachedPlatformSettings`, and `getTodayIstRange` in parallel.
+  - Consumed `usePlatformSettings(initialPlatformSettings)` in `HomeClient` to disable Ticket Booking and Whole Bus Charter UIs (with unavailable banners) when toggled off in `/server`.
+  - Applied `sortSchedulesByRealtime` to today's and available schedules, gated live tracking badges/CTAs by `has_live_location`, and switched bus card images to `resolveStaticImage()` with blur placeholders.
+- **Customer Bookings Page Gating** (`frontend/src/app/bookings/page.tsx`):
+  - Adopted `getCachedAuthSession()` and formatted departure times explicitly in `Asia/Kolkata`.
+  - Checked `trip_locations` for active telemetry and hid the **Track Bus Live** button unless the schedule is neither `completed` nor `cancelled` and has live GPS coordinates.
+
+---
+
+# December 15, 2026 — Operator Fleet Responsiveness, Bus-Level Driver Allotment & Loading States
+
+**Date**: December 15, 2026 (2026-12-15)  
+**Author**: Subinoy Nath  
+**Milestone**: Operator Cockpit Performance, Direct Driver Provisioning & Bus Allotment  
+**Files Modified**:
+- `frontend/src/app/operator/fleet/page.tsx`
+- `frontend/src/app/operator/fleet/FleetClient.tsx`
+- `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/app/operator/fleet/loading.tsx` (new)
+- `frontend/src/app/operator/page.tsx`
+- `frontend/src/app/profile/loading.tsx` (new)
+
+## Overview
+Parallelized Operator Dashboard and Fleet Cockpit queries, added cache-tag invalidation across fleet mutations, introduced bus-level driver allotment and inline driver account creation/promotion workflows, standardized IST formatting, and added route-level loading skeletons.
+
+## Changes Implemented
+- **Bus-Level Driver Allotment & Provisioning** (`frontend/src/app/operator/fleet/actions.ts`, `frontend/src/app/operator/fleet/FleetClient.tsx`):
+  - Added `assignDriverToVehicle(vehicleId, driverId)` to allot or unassign a driver directly to an operator-owned bus and sync unassigned upcoming schedules for that vehicle.
+  - Added `addDriverAccount(formData)` which first attempts promoting an existing user via `operator_promote_user_to_driver` and otherwise provisions a verified driver account via the Supabase Admin API (`driver.<10digits>@pathersaathi.in` fallback when no email is supplied).
+  - Added **Add Driver** form and **Allotted Driver (GPS)** selectors in `FleetClient` with suspended-driver disabling and per-vehicle loading indicators.
+  - Added `updateTag` cache invalidations (`vehicles`, `schedules`, `broadcasts`, `user-role`) across `upsertVehicle`, `pauseScheduleRun`, `resumeScheduleRun`, `triggerRollingSchedules`, `deleteScheduleRun`, and `clearAllScheduledRuns`.
+- **Parallel Data Loading & Cached Lookups** (`frontend/src/app/operator/fleet/page.tsx`, `frontend/src/app/operator/page.tsx`):
+  - Switched both pages to request-memoized `getCachedAuthSession()` and used `getCachedLocations()` in the Fleet Cockpit.
+  - Parallelized Supabase queries with `Promise.all` to cut SSR waterfall latency.
+  - Adopted `resolveStaticImage()` with responsive `sizes` on operator vehicle thumbnails and pinned departure/booking dates to `timeZone: 'Asia/Kolkata'`.
+- **Route Loading Skeletons** (`frontend/src/app/operator/fleet/loading.tsx`, `frontend/src/app/profile/loading.tsx`):
+  - Added responsive skeleton screens for `/operator/fleet` and `/profile` so navigation renders immediately during SSR transitions.
+
+---
+
+# December 14, 2026 — Server Admin Console, Header Notice Bar & Global Maintenance Gate
+
+**Date**: December 14, 2026 (2026-12-14)  
+**Author**: Subinoy Nath  
+**Milestone**: `/server` Operations Control Portal & Real-Time Platform Shell  
+**Files Modified**:
+- `frontend/src/app/server/PLAN.md` (new)
+- `frontend/src/app/server/page.tsx` (new)
+- `frontend/src/app/server/ServerClient.tsx` (new)
+- `frontend/src/app/server/actions.ts` (new)
+- `frontend/src/app/server/loading.tsx` (new)
+- `frontend/src/app/server/error.tsx` (new)
+- `frontend/src/components/PlatformShell.tsx` (new)
+- `frontend/src/components/PlatformSettingsProvider.tsx` (new)
+- `frontend/src/components/common/HeaderNoticeBar.tsx` (new)
+- `frontend/src/components/common/MaintenanceGate.tsx` (new)
+- `frontend/src/hooks/usePlatformSettings.ts` (new)
+- `frontend/src/app/layout.tsx`
+- `frontend/src/app/login/LoginForm.tsx`
+- `frontend/src/components/Navbar.tsx`
+- `frontend/src/components/NavbarServer.tsx` (removed)
+- `frontend/src/components/common/Footer.tsx`
+
+## Overview
+Built the dedicated `/server` administrator console for managing operators, booking channel availability, global maintenance mode, and a live announcement strip beneath the navbar. Replaced `NavbarServer` with a unified `PlatformShell` powered by a single shared Supabase Realtime subscription for `platform_settings`.
+
+## Changes Implemented
+- **Server Admin Portal (`/server`)**:
+  - Added implementation blueprint (`PLAN.md`), protected SSR entry (`page.tsx`), interactive console (`ServerClient.tsx`), plus dedicated `loading.tsx` and `error.tsx` boundaries.
+  - Implemented server-role-guarded Server Actions (`actions.ts`): `addOperator` (create via Admin API or promote existing user via RPC, with ephemeral fallback), `updateOperatorStatus`, `updateOperatorDetails`, and `updatePlatformControls`.
+  - Added operator search/filtering, create/edit modals, and real-time toggles for Ticket Booking, Whole Bus Booking, Maintenance Mode, and Header Notice Bar (including variant and message customization).
+- **Unified Platform Shell & Realtime Context**:
+  - Created `PlatformShell.tsx` (replacing `NavbarServer.tsx`) to load `getCachedAuthSession()` and `getPlatformSettings()` in parallel inside `layout.tsx`.
+  - Added `PlatformSettingsProvider.tsx` and `usePlatformSettings.ts` to maintain a single `platform-settings-global` Realtime subscription to `platform_settings` (`id=eq.1`) across the entire app tree.
+  - Added `HeaderNoticeBar.tsx` (fixed 36px live banner below the navbar with matching layout spacer) and `MaintenanceGate.tsx` (replaces non-allowlisted routes during maintenance while keeping `/server`, `/login`, `/auth`, `/forgot-password`, `/reset-password` accessible and showing a floating manage pill for `server` users).
+- **Navigation, Login & Layout Updates**:
+  - Added `Server Console` and `Driver Cockpit` links and role badges in `Navbar.tsx` (desktop and mobile).
+  - Updated `layout.tsx` with `suppressHydrationWarning` and Google Fonts preconnect hints; updated `Navbar.tsx` and `Footer.tsx` to use statically bundled `NAV_LOGO_IMAGE`; updated `LoginForm.tsx` for the new role flow.
+
+---
+
+# December 13, 2026 — Performance Optimization: Fast JWT Auth, Cached Public Data & Static Asset Bundling
+
+**Date**: December 13, 2026 (2026-12-13)  
+**Author**: Subinoy Nath  
+**Milestone**: Sub-Millisecond Auth Verification, Next.js Data Caching & Image Optimization  
+**Files Modified**:
+- `frontend/src/lib/supabaseAuthFast.ts` (new)
+- `frontend/src/lib/authServer.ts` (new)
+- `frontend/src/lib/cachedPublicData.ts` (new)
+- `frontend/src/lib/platformSettings.ts` (new)
+- `frontend/src/lib/platformSettingsShared.ts` (new)
+- `frontend/src/lib/staticAssets.ts` (new)
+- `frontend/src/utils/supabase/middleware.ts`
+
+## Overview
+Eliminated redundant Supabase Auth round-trips and repeated uncached database reads across SSR pages and middleware by introducing local ES256 JWT claim verification, request-memoized session/role helpers, tag-invalidated `unstable_cache` loaders for public catalog data, and statically bundled local image imports.
+
+## Changes Implemented
+- **Fast Local JWT Verification** (`frontend/src/lib/supabaseAuthFast.ts`):
+  - Added `getFastAuthUser()` using `supabase.auth.getClaims()` with an embedded ES256 public JWKS for local `<1ms` verification, falling back to `getUser()` only when token refresh or key rotation is needed.
+- **Request-Memoized Auth Session & Role Cache** (`frontend/src/lib/authServer.ts`):
+  - Added `getCachedAuthSession()` wrapped in React `cache()` to share auth/role results between `PlatformShell` and page components, short-circuiting immediately when no `sb-*` cookie exists.
+  - Cached user role lookups with `unstable_cache` (`revalidate: 120`, tags `user-role` and `user-role-${userId}`).
+- **Middleware Fast Paths** (`frontend/src/utils/supabase/middleware.ts`):
+  - Added `/server` to protected routes.
+  - Short-circuited public routes without auth cookies, immediately redirected unauthenticated protected requests without calling Supabase, skipped remote auth on Next.js `<Link>` prefetches, and used `getFastAuthUser()` for active sessions.
+- **Cached Public Data & Platform Settings Helpers** (`frontend/src/lib/cachedPublicData.ts`, `frontend/src/lib/platformSettings.ts`, `frontend/src/lib/platformSettingsShared.ts`):
+  - Added `unstable_cache` loaders for locations (`3600s`, tag `locations`), naturally sorted active vehicles (`300s`, tag `vehicles`), active broadcasts, and platform settings with shared defaults and normalization.
+- **Static Asset Bundling** (`frontend/src/lib/staticAssets.ts`):
+  - Statically imported `navlogo.png`, `logo.jpeg`, and `bus1.jpg`–`bus10.jpg` and exposed `resolveStaticImage()` so Next.js serves optimized WebP/AVIF images with built-in blur placeholders.
+
+---
+
+# December 12, 2026 — Database Schema: Server Role, Platform Settings & Driver Bus Allotment
+
+**Date**: December 12, 2026 (2026-12-12)  
+**Author**: Subinoy Nath  
+**Milestone**: Foundation Migrations, Admin Client & TypeScript Schema Sync  
+**Files Modified**:
+- `supabase/migrations/20261218000001_server_role_and_platform_settings.sql` (new)
+- `supabase/migrations/20261218000002_driver_bus_allotment_and_tracking.sql` (new)
+- `frontend/src/types/database.types.ts`
+- `frontend/src/utils/supabase/admin.ts` (new)
+- `frontend/src/utils/phone.ts`
+
+## Overview
+Laid the database foundation for platform-wide governance and bus-level live GPS tracking by introducing the `server` role, the singleton Realtime-enabled `platform_settings` table, `vehicles.assigned_driver_id` allotment, supporting `SECURITY DEFINER` RPCs, updated RLS policies, the server-only Supabase Admin client, and synced database types.
+
+## Changes Implemented
+- **Server Role & Platform Settings Migration** (`supabase/migrations/20261218000001_server_role_and_platform_settings.sql`):
+  - Extended `users_role_check` to include `'server'` and updated RLS policies so `server` users can view all user profiles and vehicles for oversight.
+  - Updated `prevent_role_escalation()` to permit authorized `SECURITY DEFINER` RPC mutations via the transaction-local `app.bypass_role_guard` GUC while continuing to block direct client role/status updates.
+  - Added server-only operator management RPCs: `server_promote_user_to_operator`, `server_update_operator_status`, and `server_update_operator_details`.
+  - Created the singleton `public.platform_settings` table (`id = 1`) with `updated_at` trigger, public read / server write RLS policies, and Supabase Realtime publication.
+- **Bus-Level Driver Allotment & Tracking Migration** (`supabase/migrations/20261218000002_driver_bus_allotment_and_tracking.sql`):
+  - Added `vehicles.assigned_driver_id` with index `idx_vehicles_assigned_driver_id`.
+  - Added `driver_is_allotted_to_schedule(p_schedule_id, p_user_id)` and updated `driver_start_trip`, `driver_end_trip`, and the `trip_locations` INSERT RLS policy so drivers allotted to a bus can start/end trips and transmit GPS telemetry.
+  - Added `driver_post_status_note(p_schedule_id, p_note)` for quick break/delay updates and `operator_promote_user_to_driver(p_identifier, p_name)` for driver provisioning.
+- **Admin Client, Phone Utility & Type Sync**:
+  - Created server-only `createAdminClient()` in `frontend/src/utils/supabase/admin.ts` using `SUPABASE_SERVICE_ROLE_KEY`.
+  - Added `parseOptionalIndianPhone()` in `frontend/src/utils/phone.ts` for validating optional phone/WhatsApp inputs.
+  - Updated `frontend/src/types/database.types.ts` with `platform_settings`, `vehicles.assigned_driver_id`, and all new RPC signatures.
+
+---
+
 # October 14, 2026 — End-to-End Operator Fleet Driver Assignment Workflow
 
 **Date**: October 14, 2026 (2026-10-14)  

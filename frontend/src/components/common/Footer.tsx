@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import Image from 'next/image'
 import { usePathname } from 'next/navigation'
+import { NAV_LOGO_IMAGE } from '@/lib/staticAssets'
 
 export default function Footer() {
   const pathname = usePathname()
@@ -20,12 +21,12 @@ export default function Footer() {
           <div className="space-y-4">
             <div className="flex items-center gap-3">
               <Image
-                src="/images/navlogo.png"
+                src={NAV_LOGO_IMAGE}
                 alt="Pather Saathi"
                 width={44}
                 height={44}
+                sizes="44px"
                 className="w-11 h-11 rounded-full object-cover shadow-sm border border-[#e1e3e4]"
-                unoptimized
               />
               <span className="font-extrabold text-xl tracking-tight text-gradient">
                 Pather Saathi

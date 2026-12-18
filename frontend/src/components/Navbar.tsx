@@ -5,10 +5,10 @@ import { logout } from '@/app/auth/actions'
 import { useState, useEffect } from 'react'
 import Image from 'next/image'
 import { usePathname } from 'next/navigation'
-import { User } from '@supabase/supabase-js'
+import { NAV_LOGO_IMAGE } from '@/lib/staticAssets'
 
 type NavbarProps = {
-  user: User | null
+  user: { id: string; email?: string | null } | null
   role: string | null
 }
 
@@ -42,12 +42,13 @@ export default function Navbar({ user, role }: NavbarProps) {
           <div className="flex items-center">
             <Link href="/" onClick={handleHomeClick} className="flex-shrink-0 flex items-center gap-3 group">
               <Image
-                src="/images/navlogo.png"
+                src={NAV_LOGO_IMAGE}
                 alt="Pather Saathi Logo"
                 width={52}
                 height={52}
+                sizes="56px"
+                priority
                 className="w-12 h-12 sm:w-14 sm:h-14 rounded-full object-cover shadow-md border border-[#e1e3e4] group-hover:scale-105 transition-transform duration-300"
-                unoptimized
               />
               <span className="font-extrabold text-xl sm:text-2xl tracking-tight text-gradient group-hover:opacity-90 transition-opacity">Pather Saathi</span>
             </Link>
@@ -72,6 +73,16 @@ export default function Navbar({ user, role }: NavbarProps) {
                   </Link>
                 </>
               )}
+              {role === 'server' && (
+                <Link href="/server" className="inline-flex items-center px-1 pt-1 border-b-2 border-transparent hover:border-blue-500 text-sm font-medium text-gray-500 hover:text-gray-900 transition">
+                  Server Console
+                </Link>
+              )}
+              {role === 'driver' && (
+                <Link href="/driver" className="inline-flex items-center px-1 pt-1 border-b-2 border-transparent hover:border-blue-500 text-sm font-medium text-gray-500 hover:text-gray-900 transition">
+                  Driver Cockpit
+                </Link>
+              )}
             </div>
           </div>
 
@@ -79,6 +90,8 @@ export default function Navbar({ user, role }: NavbarProps) {
             {user ? (
               <div className="flex items-center space-x-3">
                 {role === 'operator' && <span className="bg-blue-100 text-blue-800 text-xs px-2 py-1 rounded-full font-semibold">Operator</span>}
+                {role === 'server' && <span className="bg-[#004d40]/10 text-[#004d40] text-xs px-2.5 py-1 rounded-full font-bold border border-[#004d40]/20">Server</span>}
+                {role === 'driver' && <span className="bg-emerald-100 text-emerald-800 text-xs px-2.5 py-1 rounded-full font-bold">Driver</span>}
                 <Link href="/profile" className="w-9 h-9 rounded-full bg-[#004d40] text-white flex items-center justify-center hover:bg-[#00342b] transition-colors" title={user.email || 'Profile'}>
                   <span className="material-symbols-outlined text-[20px]">person</span>
                 </Link>
@@ -141,6 +154,16 @@ export default function Navbar({ user, role }: NavbarProps) {
                   Fleet Management
                 </Link>
               </>
+            )}
+            {role === 'server' && (
+              <Link onClick={() => setIsMenuOpen(false)} href="/server" className="text-3xl font-extrabold text-[#00342b] hover:text-[#00affe] transition-colors">
+                Server Console
+              </Link>
+            )}
+            {role === 'driver' && (
+              <Link onClick={() => setIsMenuOpen(false)} href="/driver" className="text-3xl font-extrabold text-[#00342b] hover:text-[#00affe] transition-colors">
+                Driver Cockpit
+              </Link>
             )}
             <Link onClick={() => setIsMenuOpen(false)} href="/privacy" className="text-2xl font-bold text-[#3f4945] hover:text-[#00affe] transition-colors flex items-center gap-2 pt-1">
               <span className="material-symbols-outlined text-[22px] text-[#006493]">shield</span>

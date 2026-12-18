@@ -5,6 +5,7 @@ import { useFormStatus } from 'react-dom';
 import { login, signup } from './actions';
 import Image from 'next/image';
 import Link from 'next/link';
+import { LOGO_IMAGE } from '@/lib/staticAssets';
 
 function SubmitButton({ pendingText, children, className = "" }: { pendingText: string, children: React.ReactNode, className?: string }) {
   const { pending } = useFormStatus();
@@ -65,9 +66,10 @@ export default function LoginForm({ message, initialMode }: { message?: string; 
           alt="Pather Saathi Logo" 
           width={80}
           height={80}
+          sizes="80px"
+          priority
           className="h-20 w-20 rounded-full drop-shadow-lg object-cover border-2 border-white/50" 
-          src="/images/logo.jpeg"
-          unoptimized
+          src={LOGO_IMAGE}
         />
       </div>
 

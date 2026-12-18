@@ -270,11 +270,14 @@ export default function LeafletMapInner({
           transform: rotate(${rot}deg);
           transition: transform 0.4s ease-out;
         ">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${isLive ? '#00E676' : '#FFB300'}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/>
-            <circle cx="7" cy="17" r="2"/>
-            <path d="M9 17h6"/>
-            <circle cx="17" cy="17" r="2"/>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${isLive ? '#00E676' : '#FFB300'}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-label="Bus">
+            <path d="M8 6v6"/>
+            <path d="M15 6v6"/>
+            <path d="M2 12h19.6"/>
+            <path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3"/>
+            <circle cx="7" cy="18" r="2"/>
+            <path d="M9 18h5"/>
+            <circle cx="16" cy="18" r="2"/>
           </svg>
         </div>
       </div>
@@ -287,24 +290,30 @@ export default function LeafletMapInner({
       iconAnchor: [18, 18]
     })
 
+    const popupContent = `
+      <div style="font-family: sans-serif; min-width: 140px;">
+        <b style="color: #004D40;">${vehicleName}</b><br/>
+        <span style="font-size: 11px; color: #555;">${vehicleRegistration}</span><br/>
+        <hr style="margin: 4px 0; border: none; border-top: 1px solid #ddd;"/>
+        <b>Speed:</b> ${spd} km/h<br/>
+        <b>Status:</b> ${isLive ? '<span style="color: #16a34a;">● Live Transmitting</span>' : '<span style="color: #ea580c;">⚠️ Signal Paused</span>'}
+      </div>
+    `
+
     if (!busMarkerRef.current) {
       busMarkerRef.current = L.marker([latitude, longitude], { icon: busIcon, zIndexOffset: 1000 })
         .addTo(map)
-        .bindPopup(`
-          <div style="font-family: sans-serif; min-width: 140px;">
-            <b style="color: #004D40;">${vehicleName}</b><br/>
-            <span style="font-size: 11px; color: #555;">${vehicleRegistration}</span><br/>
-            <hr style="margin: 4px 0; border: none; border-top: 1px solid #ddd;"/>
-            <b>Speed:</b> ${spd} km/h<br/>
-            <b>Status:</b> ${isLive ? '<span style="color: #16a34a;">● Live Transmitting</span>' : '<span style="color: #ea580c;">⚠️ Signal Paused</span>'}
-          </div>
-        `)
+        .bindPopup(popupContent)
       
       // Pan to bus on initial location discovery
       map.setView([latitude, longitude], 14, { animate: true })
     } else {
       busMarkerRef.current.setLatLng([latitude, longitude])
       busMarkerRef.current.setIcon(busIcon)
+      busMarkerRef.current.setPopupContent(popupContent)
+      if (!map.getBounds().contains([latitude, longitude])) {
+        map.panTo([latitude, longitude], { animate: true })
+      }
     }
 
     // Traveled History Polyline

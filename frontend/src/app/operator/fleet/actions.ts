@@ -1,7 +1,9 @@
 'use server'
 
 import { createClient } from '@/utils/supabase/server'
-import { revalidatePath } from 'next/cache'
+import { createAdminClient } from '@/utils/supabase/admin'
+import { parseOptionalIndianPhone } from '@/utils/phone'
+import { revalidatePath, updateTag } from 'next/cache'
 import { validateDriverId, UUID_REGEX } from './driverValidation'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -104,6 +106,8 @@ export async function upsertVehicle(formData: FormData) {
     }
   }
 
+  updateTag('vehicles')
+  updateTag('schedules')
   revalidatePath('/operator/fleet')
   revalidatePath('/operator')
   return { success: true }
@@ -1186,6 +1190,7 @@ export async function pauseScheduleRun(
     }
   }
 
+  updateTag('broadcasts')
   revalidatePath('/operator/fleet')
   revalidatePath('/')
   revalidatePath('/bookings')
@@ -1256,6 +1261,7 @@ export async function resumeScheduleRun(scheduleId: string) {
     console.error('Warning: Failed to deactivate broadcast notifications:', broadcastUpdateError)
   }
 
+  updateTag('broadcasts')
   revalidatePath('/operator/fleet')
   revalidatePath('/')
   revalidatePath('/bookings')
@@ -1277,6 +1283,7 @@ export async function triggerRollingSchedules() {
     return { success: false, error: error.message }
   }
 
+  updateTag('schedules')
   revalidatePath('/operator/fleet')
   return { success: true, result: data }
 }
@@ -1298,6 +1305,7 @@ export async function deleteScheduleRun(scheduleId: string) {
   })
 
   if (!rpcError) {
+    updateTag('schedules')
     revalidatePath('/operator/fleet')
     revalidatePath('/operator')
     revalidatePath('/')
@@ -1331,6 +1339,7 @@ export async function deleteScheduleRun(scheduleId: string) {
     })
     .eq('schedule_id', scheduleId)
 
+  updateTag('schedules')
   revalidatePath('/operator/fleet')
   revalidatePath('/operator')
   revalidatePath('/')
@@ -1366,6 +1375,7 @@ export async function clearAllScheduledRuns() {
   })
 
   if (!rpcError) {
+    updateTag('schedules')
     revalidatePath('/operator/fleet')
     revalidatePath('/operator')
     revalidatePath('/')
@@ -1401,8 +1411,192 @@ export async function clearAllScheduledRuns() {
     .eq('operator_id', user.id)
     .eq('is_active', true)
 
+  updateTag('schedules')
   revalidatePath('/operator/fleet')
   revalidatePath('/operator')
   revalidatePath('/')
   return { success: true, message: 'All scheduled departures have been successfully cleared.' }
+}
+
+async function requireOperator(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: SupabaseClient<any, any, any>
+) {
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return { user: null, error: 'You must be logged in.' }
+  }
+  const { data: profile } = await supabase
+    .from('users')
+    .select('role')
+    .eq('id', user.id)
+    .single()
+  if (profile?.role !== 'operator') {
+    return { user: null, error: 'Only operators can manage drivers.' }
+  }
+  return { user, error: null }
+}
+
+/**
+ * Allots (or unassigns) a driver to a specific bus owned by the operator.
+ * Also syncs unassigned upcoming schedules for that vehicle.
+ */
+export async function assignDriverToVehicle(vehicleId: string, driverId: string | null) {
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  if (!UUID_REGEX.test(vehicleId)) {
+    return { success: false, error: 'Invalid vehicle ID.' }
+  }
+
+  const { data: vehicle } = await supabase
+    .from('vehicles')
+    .select('id, owner_id')
+    .eq('id', vehicleId)
+    .is('deleted_at', null)
+    .single()
+
+  if (!vehicle || vehicle.owner_id !== user.id) {
+    return { success: false, error: 'You can only allot drivers to your own vehicles.' }
+  }
+
+  const { driverId: cleanDriverId, error: driverError } = await validateDriverId(supabase, driverId)
+  if (driverError) {
+    return { success: false, error: driverError }
+  }
+
+  const { error: updateVehicleError } = await supabase
+    .from('vehicles')
+    .update({
+      assigned_driver_id: cleanDriverId,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', vehicleId)
+
+  if (updateVehicleError) {
+    return { success: false, error: 'Failed to allot driver: ' + updateVehicleError.message }
+  }
+
+  // Keep unassigned upcoming schedules for this vehicle aligned
+  if (cleanDriverId) {
+    await supabase
+      .from('schedules')
+      .update({
+        driver_id: cleanDriverId,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('vehicle_id', vehicleId)
+      .is('driver_id', null)
+      .in('status', ['scheduled', 'boarding'])
+      .is('deleted_at', null)
+  }
+
+  updateTag('vehicles')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/driver')
+  return { success: true }
+}
+
+/**
+ * Adds a new driver account (compatible with /driver/login mobile+PIN or email+password)
+ * or promotes an existing user to the driver role.
+ */
+export async function addDriverAccount(formData: FormData) {
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  const name = (formData.get('name') as string)?.trim() || ''
+  const emailRaw = (formData.get('email') as string)?.trim().toLowerCase() || ''
+  const pin = (formData.get('password') as string)?.trim() || ''
+
+  if (!name || name.length < 2) {
+    return { success: false, error: 'Driver name must be at least 2 characters.' }
+  }
+
+  const phoneParsed = parseOptionalIndianPhone(formData.get('phone_number') as string)
+  if (phoneParsed.error) {
+    return { success: false, error: phoneParsed.error }
+  }
+  const normalizedPhone = phoneParsed.phone
+  const tenDigits = normalizedPhone ? normalizedPhone.slice(-10) : ''
+
+  // First try promoting if user already exists
+  const lookupIdentifier = emailRaw || normalizedPhone
+  if (lookupIdentifier) {
+    const { data: existingPromo } = await supabase.rpc('operator_promote_user_to_driver', {
+      p_identifier: lookupIdentifier,
+      p_name: name,
+    })
+    const promoResult = existingPromo as { success?: boolean; user_id?: string } | null
+    if (promoResult?.success) {
+      updateTag('user-role')
+      revalidatePath('/operator/fleet')
+      return { success: true, driverId: promoResult.user_id }
+    }
+  }
+
+  // Otherwise create a fresh driver account via Admin API (matches /driver/login driver.<10digits>@pathersaathi.in fallback)
+  const targetEmail = emailRaw || (tenDigits ? `driver.${tenDigits}@pathersaathi.in` : '')
+  if (!targetEmail) {
+    return { success: false, error: 'Please provide a 10-digit mobile number or email.' }
+  }
+
+  if (!pin || pin.length < 6) {
+    return { success: false, error: 'Driver PIN / password must be at least 6 characters.' }
+  }
+
+  const adminClient = createAdminClient()
+  if (!adminClient) {
+    return {
+      success: false,
+      error:
+        'Admin key missing on server. Ask the user to sign up first, then promote them using their email or phone.',
+    }
+  }
+
+  const { data: created, error: createError } = await adminClient.auth.admin.createUser({
+    email: targetEmail,
+    password: pin,
+    email_confirm: true,
+    user_metadata: {
+      name,
+      phone_number: normalizedPhone || undefined,
+    },
+  })
+
+  if (createError || !created.user) {
+    return {
+      success: false,
+      error: createError?.message || 'Could not create driver account.',
+    }
+  }
+
+  const { error: upsertError } = await adminClient.from('users').upsert(
+    {
+      id: created.user.id,
+      name,
+      email: targetEmail,
+      phone_number: normalizedPhone,
+      role: 'driver',
+      verification_status: 'verified',
+    },
+    { onConflict: 'id' }
+  )
+
+  if (upsertError) {
+    return { success: false, error: 'Driver auth created, but profile update failed: ' + upsertError.message }
+  }
+
+  updateTag('user-role')
+  revalidatePath('/operator/fleet')
+  return { success: true, driverId: created.user.id }
 }

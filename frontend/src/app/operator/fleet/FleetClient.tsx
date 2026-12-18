@@ -16,9 +16,12 @@ import {
   deleteScheduleRun,
   assignDriverToSchedule,
   assignDriverToTemplate,
+  assignDriverToVehicle,
+  addDriverAccount
 } from './actions'
 import Image from 'next/image'
 import Link from 'next/link'
+import { resolveStaticImage } from '@/lib/staticAssets'
 
 export type DriverUser = {
   id: string
@@ -51,7 +54,7 @@ type FleetClientProps = {
   templates: any[]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   schedules: any[]
-  drivers: DriverUser[]
+  drivers?: DriverUser[]
   isVerified: boolean
 }
 
@@ -96,6 +99,8 @@ export default function FleetClient({
 
   // Modals & forms state
   const [showVehicleForm, setShowVehicleForm] = useState(false)
+  const [showAddDriverForm, setShowAddDriverForm] = useState(false)
+  const [allottingVehicleId, setAllottingVehicleId] = useState<string | null>(null)
   const [showRouteForm, setShowRouteForm] = useState(false)
   const [showSingleScheduleForm, setShowSingleScheduleForm] = useState(false)
   const [showTemplateModal, setShowTemplateModal] = useState(false)
@@ -183,6 +188,37 @@ export default function FleetClient({
       setResult({ error: 'An unexpected error occurred.' })
     }
     setLoading(false)
+  }
+
+  const handleAddDriverSubmit = async (formData: FormData) => {
+    setLoading(true)
+    setResult(null)
+    try {
+      const res = await addDriverAccount(formData)
+      setResult(res)
+      if (res.success) {
+        setShowAddDriverForm(false)
+        router.refresh()
+      }
+    } catch {
+      setResult({ error: 'An unexpected error occurred while adding driver.' })
+    }
+    setLoading(false)
+  }
+
+  const handleAssignVehicleDriver = async (vehicleId: string, driverId: string) => {
+    setAllottingVehicleId(vehicleId)
+    setResult(null)
+    try {
+      const res = await assignDriverToVehicle(vehicleId, driverId || null)
+      setResult(res)
+      if (res.success) {
+        router.refresh()
+      }
+    } catch {
+      setResult({ error: 'Failed to allot driver to bus.' })
+    }
+    setAllottingVehicleId(null)
   }
 
   const handleRouteSubmit = async (formData: FormData) => {
@@ -723,12 +759,12 @@ export default function FleetClient({
                         </div>
 
                         {/* Assigned Driver Badge & Selector */}
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between text-xs py-2 px-3 bg-[#f8fafb] rounded-xl border border-[#bfc9c4]/20 gap-2">
+                        <div className="flex flex-wrap items-center justify-between text-xs py-2 px-3 bg-[#f8fafb] rounded-xl border border-[#bfc9c4]/20 gap-2">
                           <span className="text-[#707975] font-medium flex items-center gap-1.5 shrink-0">
                             <span className="material-symbols-outlined text-[16px] text-[#00342b]">badge</span>
-                            Assigned Driver:
+                            Driver:
                           </span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
                             {(() => {
                               const assignedDriverId = templateDrivers[t.id] !== undefined ? templateDrivers[t.id] : t.default_driver_id
                               const assignedDriverObj = drivers.find(d => d.id === assignedDriverId)
@@ -738,23 +774,24 @@ export default function FleetClient({
 
                               return (
                                 <>
-                                  {driverName ? (
-                                    <span className={`font-bold flex items-center gap-1 px-2.5 py-0.5 rounded-full ${isDriverSuspended ? 'bg-red-100 text-red-800' : 'bg-[#afefdd] text-[#00342b]'}`}>
-                                      <span className="material-symbols-outlined text-[14px]">{isDriverSuspended ? 'warning' : 'person'}</span>
-                                      {driverName}{isDriverSuspended ? ' (Suspended)' : ''}
-                                    </span>
-                                  ) : (
-                                    <span className="font-semibold text-[#707975] bg-[#e1e3e4] px-2.5 py-0.5 rounded-full text-[11px] flex items-center gap-1">
-                                      <span className="material-symbols-outlined text-[12px]">person_off</span>
-                                      Unassigned
+                                  {isDriverSuspended && (
+                                    <span className="font-bold flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[11px] shrink-0">
+                                      <span className="material-symbols-outlined text-[13px]">warning</span>
+                                      Suspended
                                     </span>
                                   )}
                                   <select
                                     value={assignedDriverId || ''}
                                     onChange={(e) => handleAssignDriverToTemplate(t.id, e.target.value || null)}
                                     disabled={loading}
-                                    className="text-[11px] bg-white border border-[#bfc9c4]/60 rounded-lg px-2 py-1 text-[#3f4945] font-medium outline-none focus:ring-1 focus:ring-[#00affe] max-w-[140px] truncate cursor-pointer hover:border-[#00affe]"
-                                    title="Change default driver for this template"
+                                    className={`text-[11px] rounded-lg px-2 py-1 font-semibold outline-none focus:ring-1 focus:ring-[#00affe] w-[125px] max-w-[125px] truncate cursor-pointer border transition ${
+                                      isDriverSuspended
+                                        ? 'bg-red-50 text-red-800 border-red-300'
+                                        : assignedDriverId
+                                        ? 'bg-[#afefdd]/50 text-[#00342b] border-[#004d40]/20'
+                                        : 'bg-white text-[#3f4945] border-[#bfc9c4]/60'
+                                    }`}
+                                    title={driverName ? `Assigned: ${driverName}` : 'Change default driver for this template'}
                                   >
                                     <option value="">Unassigned</option>
                                     {!isDriverKnown && (
@@ -766,7 +803,7 @@ export default function FleetClient({
                                       const isSuspended = d.verification_status === 'suspended'
                                       return (
                                         <option key={d.id} value={d.id} disabled={isSuspended}>
-                                          {d.name}{d.phone_number ? ` (${d.phone_number})` : ''}{isSuspended ? ' (Suspended)' : d.verification_status === 'verified' ? ' • Verified' : ''}
+                                          {d.name}{isSuspended ? ' (Suspended)' : ''}
                                         </option>
                                       )
                                     })}
@@ -977,19 +1014,19 @@ export default function FleetClient({
             ) : (
               <div className="glass-card rounded-2xl border border-white/40 overflow-hidden shadow-xl shadow-[#00342b]/5">
                 <div className="overflow-x-auto glass-scroll">
-                  <table className="w-full text-left border-collapse block md:table">
-                    <thead className="hidden md:table-header-group">
+                  <table className="w-full text-left border-collapse block lg:table">
+                    <thead className="hidden lg:table-header-group">
                       <tr className="bg-[#00342b]/5 border-b border-[#bfc9c4]/30">
-                        <th className="px-6 py-4 text-sm text-[#00342b] font-bold">Vehicle</th>
-                        <th className="px-6 py-4 text-sm text-[#00342b] font-bold">Route & Station Times</th>
-                        <th className="px-6 py-4 text-sm text-[#00342b] font-bold">Schedule</th>
-                        <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center">Driver</th>
-                        <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center">Seats</th>
-                        <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center">Status</th>
-                        <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center">Actions</th>
+                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold">Vehicle</th>
+                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold">Route & Station Times</th>
+                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold">Schedule</th>
+                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold text-center">Driver</th>
+                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold text-center">Seats</th>
+                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold text-center">Status</th>
+                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold text-center">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#bfc9c4]/20">
+                    <tbody className="divide-y divide-[#bfc9c4]/20 block lg:table-row-group">
                       {paginatedSchedules.map((s) => {
                         const originName = s.routes?.origin?.name || 'Unknown'
                         const destName = s.routes?.destination?.name || 'Unknown'
@@ -1002,17 +1039,17 @@ export default function FleetClient({
                         return (
                           <tr
                             key={s.id}
-                            className={`hover:bg-[#00342b]/5 transition-colors group block md:table-row rounded-2xl md:rounded-none border border-white/60 md:border-none p-4 mb-4 md:mb-0 shadow-sm md:shadow-none ${
-                              isPaused ? 'bg-amber-500/5' : 'bg-white/40 md:bg-transparent'
+                            className={`hover:bg-[#00342b]/5 transition-colors group block lg:table-row rounded-2xl lg:rounded-none border border-white/60 lg:border-none p-4 mb-4 lg:mb-0 shadow-sm lg:shadow-none ${
+                              isPaused ? 'bg-amber-500/5' : 'bg-white/40 lg:bg-transparent'
                             }`}
                           >
                             {/* Vehicle */}
-                            <td className="px-0 md:px-6 py-2 md:py-4 block md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Vehicle</div>
+                            <td className="px-0 lg:px-3 xl:px-4 py-2 lg:py-3.5 block lg:table-cell border-b border-[#bfc9c4]/20 lg:border-none">
+                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Vehicle</div>
                               <div className="flex items-center gap-2">
-                                <span className="material-symbols-outlined text-[#00affe] text-[20px]">directions_bus</span>
-                                <div>
-                                  <div className="font-bold text-[#191c1d]">{s.vehicles?.name || 'Unknown'}</div>
+                                <span className="material-symbols-outlined text-[#00affe] text-[18px] shrink-0">directions_bus</span>
+                                <div className="min-w-0">
+                                  <div className="font-bold text-sm text-[#191c1d]">{s.vehicles?.name || 'Unknown'}</div>
                                   {s.template_id && (
                                     <span className="text-[10px] font-semibold text-[#006493] flex items-center gap-0.5">
                                       <span className="material-symbols-outlined text-[12px]">autorenew</span>
@@ -1024,8 +1061,8 @@ export default function FleetClient({
                             </td>
 
                             {/* Route & Station Times */}
-                            <td className="px-0 md:px-6 py-3 md:py-4 block md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Route & Station Times</div>
+                            <td className="px-0 lg:px-3 xl:px-4 py-3 lg:py-3.5 block lg:table-cell border-b border-[#bfc9c4]/20 lg:border-none">
+                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Route & Station Times</div>
                               {stTimes.length > 0 ? (
                                 <div className="flex flex-col gap-1">
                                   {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
@@ -1033,14 +1070,14 @@ export default function FleetClient({
                                     const isFirst = idx === 0
                                     const isLast = idx === stTimes.length - 1
                                     return (
-                                      <div key={idx} className="flex items-center gap-2">
-                                        <span className={`material-symbols-outlined text-[14px] shrink-0 ${isFirst ? 'text-[#00342b]' : isLast ? 'text-[#00affe]' : 'text-[#bfc9c4]'}`}>
+                                      <div key={idx} className="flex items-center gap-1.5">
+                                        <span className={`material-symbols-outlined text-[13px] shrink-0 ${isFirst ? 'text-[#00342b]' : isLast ? 'text-[#00affe]' : 'text-[#bfc9c4]'}`}>
                                           {isFirst ? 'trip_origin' : isLast ? 'location_on' : 'radio_button_unchecked'}
                                         </span>
                                         <span className={`text-xs font-semibold ${isFirst || isLast ? 'text-[#191c1d]' : 'text-[#3f4945]'}`}>
                                           {st.name}
                                         </span>
-                                        <span className="ml-auto font-mono text-xs font-bold text-[#006493] bg-[#cae6ff]/60 px-2 py-0.5 rounded-full">
+                                        <span className="ml-auto font-mono text-[11px] font-bold text-[#006493] bg-[#cae6ff]/60 px-1.5 py-0.5 rounded-full shrink-0">
                                           {st.time}
                                         </span>
                                       </div>
@@ -1055,8 +1092,8 @@ export default function FleetClient({
                             </td>
 
                             {/* Schedule */}
-                            <td className="px-0 md:px-6 py-2 md:py-4 block md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Schedule</div>
+                            <td className="px-0 lg:px-3 xl:px-4 py-2 lg:py-3.5 block lg:table-cell border-b border-[#bfc9c4]/20 lg:border-none">
+                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Schedule</div>
                               {(() => {
                                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
                                 const tmpl = (s as any).recurring_schedule_templates
@@ -1064,24 +1101,23 @@ export default function FleetClient({
 
                                 if (!s.template_id || daysOfWeek === null) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 text-xs font-bold text-[#00342b] bg-[#afefdd] px-2.5 py-1 rounded-full">
-                                      <span className="material-symbols-outlined text-[14px]">autorenew</span>
-                                      Runs Daily
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#00342b] bg-[#afefdd] px-2 py-0.5 rounded-full whitespace-nowrap">
+                                      <span className="material-symbols-outlined text-[13px]">autorenew</span>
+                                      Daily
                                     </span>
                                   )
                                 }
 
                                 if (daysOfWeek.length === 7) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 text-xs font-bold text-[#00342b] bg-[#afefdd] px-2.5 py-1 rounded-full">
-                                      <span className="material-symbols-outlined text-[14px]">autorenew</span>
-                                      Runs Daily
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#00342b] bg-[#afefdd] px-2 py-0.5 rounded-full whitespace-nowrap">
+                                      <span className="material-symbols-outlined text-[13px]">autorenew</span>
+                                      Daily
                                     </span>
                                   )
                                 }
 
                                 // Partial days — render S M T W T F S pills
-                                // Sun=0, Mon=1, Tue=2, Wed=3, Thu=4, Fri=5, Sat=6
                                 const DAY_PILLS = [
                                   { id: 0, label: 'S' },
                                   { id: 1, label: 'M' },
@@ -1098,7 +1134,7 @@ export default function FleetClient({
                                       return (
                                         <span
                                           key={d.id}
-                                          className={`w-6 h-6 flex items-center justify-center rounded-full text-[11px] font-bold select-none ${
+                                          className={`w-5 h-5 flex items-center justify-center rounded-full text-[10px] font-bold select-none ${
                                             active
                                               ? 'bg-[#00342b] text-white'
                                               : 'bg-[#e1e3e4] text-[#9aa5a0]'
@@ -1114,8 +1150,8 @@ export default function FleetClient({
                             </td>
 
                             {/* Driver */}
-                            <td className="px-0 md:px-6 py-3 md:py-4 text-left md:text-center block md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Driver</div>
+                            <td className="px-0 lg:px-2 xl:px-3 py-3 lg:py-3.5 text-left lg:text-center block lg:table-cell border-b border-[#bfc9c4]/20 lg:border-none">
+                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Driver</div>
                               {(() => {
                                 const assignedDriverId = scheduleDrivers[s.id] !== undefined ? scheduleDrivers[s.id] : s.driver_id
                                 const assignedDriverObj = drivers.find(d => d.id === assignedDriverId)
@@ -1124,58 +1160,55 @@ export default function FleetClient({
                                 const isDriverKnown = !assignedDriverId || drivers.some(d => d.id === assignedDriverId)
 
                                 return (
-                                  <div className="flex flex-col items-start md:items-center gap-1.5">
-                                    {driverName ? (
-                                      <span className={`inline-flex items-center gap-1 font-bold px-2.5 py-0.5 rounded-full text-xs ${isDriverSuspended ? 'bg-red-100 text-red-800' : 'bg-[#afefdd] text-[#00342b]'}`}>
-                                        <span className="material-symbols-outlined text-[14px]">{isDriverSuspended ? 'warning' : 'person'}</span>
-                                        {driverName}{isDriverSuspended ? ' (Suspended)' : ''}
-                                      </span>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1 font-medium text-[#707975] bg-[#e1e3e4] px-2.5 py-0.5 rounded-full text-xs">
-                                        <span className="material-symbols-outlined text-[14px]">person_off</span>
-                                        Unassigned
-                                      </span>
-                                    )}
-                                    {/* Inline driver assignment selector */}
+                                  <div className="flex flex-col items-start lg:items-center gap-1">
                                     <select
                                       value={assignedDriverId || ''}
                                       onChange={(e) => handleAssignDriver(s.id, e.target.value || null)}
                                       disabled={loading}
-                                      className="text-[11px] bg-white border border-[#bfc9c4]/60 rounded-lg px-2 py-1 text-[#3f4945] font-medium outline-none focus:ring-1 focus:ring-[#00affe] max-w-[140px] truncate cursor-pointer hover:border-[#00affe]"
-                                      title="Change assigned driver"
+                                      className={`text-[11px] rounded-lg px-2 py-1 font-semibold outline-none focus:ring-1 focus:ring-[#00affe] w-[112px] max-w-[112px] truncate cursor-pointer border transition ${
+                                        isDriverSuspended
+                                          ? 'bg-red-50 text-red-800 border-red-300'
+                                          : assignedDriverId
+                                          ? 'bg-[#afefdd]/50 text-[#00342b] border-[#004d40]/20'
+                                          : 'bg-white text-[#707975] border-[#bfc9c4]/60'
+                                      }`}
+                                      title={driverName ? `Driver: ${driverName}${isDriverSuspended ? ' (Suspended)' : ''}` : 'Assign driver'}
                                     >
                                       <option value="">Unassigned</option>
                                       {!isDriverKnown && (
                                         <option value={assignedDriverId!} disabled>
-                                          {driverName || 'Previous Driver'} (Inactive)
+                                          {driverName || 'Previous'} (Inactive)
                                         </option>
                                       )}
                                       {drivers.map(d => {
                                         const isSuspended = d.verification_status === 'suspended'
                                         return (
                                           <option key={d.id} value={d.id} disabled={isSuspended}>
-                                            {d.name}{d.phone_number ? ` (${d.phone_number})` : ''}{isSuspended ? ' (Suspended)' : d.verification_status === 'verified' ? ' • Verified' : ''}
+                                            {d.name}{isSuspended ? ' (Suspended)' : ''}
                                           </option>
                                         )
                                       })}
                                     </select>
+                                    {isDriverSuspended && (
+                                      <span className="text-[10px] font-bold text-red-700">Suspended</span>
+                                    )}
                                   </div>
                                 )
                               })()}
                             </td>
 
-                            <td className="px-0 md:px-6 py-3 md:py-4 text-left md:text-center block md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Seats</div>
-                              <span className="inline-flex items-center gap-1 font-bold text-[#006493] bg-[#cae6ff] px-2.5 py-0.5 rounded-full text-xs">
+                            <td className="px-0 lg:px-2 xl:px-3 py-3 lg:py-3.5 text-left lg:text-center block lg:table-cell border-b border-[#bfc9c4]/20 lg:border-none">
+                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Seats</div>
+                              <span className="inline-flex items-center gap-1 font-bold text-[#006493] bg-[#cae6ff] px-2 py-0.5 rounded-full text-xs whitespace-nowrap">
                                 {s.available_seats}/{s.total_seats}
                               </span>
                             </td>
 
                             {/* Status */}
-                            <td className="px-0 md:px-6 py-4 text-left md:text-center block md:table-cell">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Status</div>
-                              <div className="flex flex-col items-center gap-1">
-                                <span className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-bold uppercase tracking-wide rounded-full ${
+                            <td className="px-0 lg:px-2 xl:px-3 py-3 lg:py-3.5 text-left lg:text-center block lg:table-cell border-b border-[#bfc9c4]/20 lg:border-none">
+                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Status</div>
+                              <div className="flex flex-col items-start lg:items-center gap-1">
+                                <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide rounded-full whitespace-nowrap ${
                                   isScheduled ? 'bg-[#afefdd] text-[#00201a]' :
                                   isPaused ? 'bg-amber-100 text-amber-800 border border-amber-300 shadow-xs' :
                                   isInTransit ? 'bg-blue-100 text-blue-800 animate-pulse' :
@@ -1183,12 +1216,12 @@ export default function FleetClient({
                                   s.status === 'cancelled' ? 'bg-red-100 text-red-700' :
                                   'bg-[#e1e3e4] text-[#3f4945]'
                                 }`}>
-                                  {isPaused && <span className="material-symbols-outlined text-[14px]">warning</span>}
-                                  {isInTransit && <span className="material-symbols-outlined text-[14px]">sensors</span>}
+                                  {isPaused && <span className="material-symbols-outlined text-[13px]">warning</span>}
+                                  {isInTransit && <span className="material-symbols-outlined text-[13px]">sensors</span>}
                                   {s.status}
                                 </span>
                                 {isPaused && s.pause_reason && (
-                                  <span className="text-[11px] text-amber-900 font-medium max-w-[150px] truncate" title={s.pause_reason}>
+                                  <span className="text-[11px] text-amber-900 font-medium max-w-[130px] truncate" title={s.pause_reason}>
                                     {s.pause_reason}
                                   </span>
                                 )}
@@ -1196,17 +1229,17 @@ export default function FleetClient({
                             </td>
 
                             {/* Operational Actions */}
-                            <td className="px-0 md:px-6 py-4 text-left md:text-center block md:table-cell">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Actions</div>
-                              <div className="flex items-center justify-center gap-2">
+                            <td className="px-0 lg:px-2 xl:px-3 py-3 lg:py-3.5 text-left lg:text-center block lg:table-cell">
+                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Actions</div>
+                              <div className="flex items-center justify-start lg:justify-center gap-1.5">
                                 {isScheduled && (
                                   <button
                                     onClick={() => setSelectedScheduleToPause(s)}
-                                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/10 text-amber-900 hover:bg-amber-500/20 border border-amber-500/30 transition flex items-center gap-1"
+                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/10 text-amber-900 hover:bg-amber-500/20 border border-amber-500/30 transition flex items-center gap-1 whitespace-nowrap"
                                     title="Pause this scheduled run with public announcement"
                                   >
-                                    <span className="material-symbols-outlined text-[16px]">pause</span>
-                                    Pause Run
+                                    <span className="material-symbols-outlined text-[15px]">pause</span>
+                                    Pause
                                   </button>
                                 )}
 
@@ -1214,21 +1247,21 @@ export default function FleetClient({
                                   <button
                                     onClick={() => handleResumeSchedule(s.id)}
                                     disabled={loading}
-                                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-green-100 text-green-800 hover:bg-green-200 border border-green-300 transition flex items-center gap-1 shadow-xs"
+                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-green-100 text-green-800 hover:bg-green-200 border border-green-300 transition flex items-center gap-1 shadow-xs whitespace-nowrap"
                                     title="Resume this departure and clear alerts"
                                   >
-                                    <span className="material-symbols-outlined text-[16px]">play_arrow</span>
-                                    Resume Run
+                                    <span className="material-symbols-outlined text-[15px]">play_arrow</span>
+                                    Resume
                                   </button>
                                 )}
 
                                 {isInTransit && (
                                   <Link
                                     href={`/bookings/track/${s.id}`}
-                                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#00affe] text-white hover:bg-[#009ae0] transition flex items-center gap-1 shadow-sm"
+                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-[#00affe] text-white hover:bg-[#009ae0] transition flex items-center gap-1 shadow-sm whitespace-nowrap"
                                   >
-                                    <span className="material-symbols-outlined text-[16px]">navigation</span>
-                                    Live Track
+                                    <span className="material-symbols-outlined text-[15px]">navigation</span>
+                                    Track
                                   </Link>
                                 )}
 
@@ -1236,10 +1269,10 @@ export default function FleetClient({
                                   <button
                                     onClick={() => handleDeleteSchedule(s.id)}
                                     disabled={loading}
-                                    className="p-1.5 rounded-lg text-xs font-bold text-red-600 hover:bg-red-50 hover:text-red-700 border border-red-200 transition flex items-center gap-1"
+                                    className="p-1.5 rounded-lg text-xs font-bold text-red-600 hover:bg-red-50 hover:text-red-700 border border-red-200 transition flex items-center gap-1 shrink-0"
                                     title="Delete/Clear this single scheduled departure"
                                   >
-                                    <span className="material-symbols-outlined text-[16px]">delete</span>
+                                    <span className="material-symbols-outlined text-[15px]">delete</span>
                                   </button>
                                 )}
 
@@ -1288,16 +1321,72 @@ export default function FleetClient({
       {/* VEHICLES TAB */}
       {/* ========================================================================= */}
       <section className={`space-y-6 ${activeTab === 'vehicles' ? 'block' : 'hidden'}`}>
-        <div className="flex justify-between items-center bg-white p-6 rounded-2xl border border-[#bfc9c4]/20 shadow-sm">
+        <div className="flex flex-wrap justify-between items-center gap-3 bg-white p-6 rounded-2xl border border-[#bfc9c4]/20 shadow-sm">
           <h2 className="text-xl font-bold text-[#00342b]">Your Vehicles</h2>
-          <button
-            onClick={() => setShowVehicleForm(!showVehicleForm)}
-            className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-semibold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1"
-          >
-            <span className="material-symbols-outlined text-[20px]">{showVehicleForm ? 'close' : 'add'}</span>
-            {showVehicleForm ? 'Cancel' : 'Add Vehicle'}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddDriverForm(!showAddDriverForm)
+                if (showVehicleForm) setShowVehicleForm(false)
+              }}
+              className="bg-[#f2f4f5] text-[#00342b] border border-[#bfc9c4]/50 px-4 py-2.5 rounded-xl font-semibold hover:bg-[#e6e8e9] transition-all text-sm flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[20px]">{showAddDriverForm ? 'close' : 'person_add'}</span>
+              {showAddDriverForm ? 'Close' : 'Add Driver'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowVehicleForm(!showVehicleForm)
+                if (showAddDriverForm) setShowAddDriverForm(false)
+              }}
+              className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-semibold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[20px]">{showVehicleForm ? 'close' : 'add'}</span>
+              {showVehicleForm ? 'Cancel' : 'Add Vehicle'}
+            </button>
+          </div>
         </div>
+
+        {showAddDriverForm && (
+          <form action={handleAddDriverSubmit} className="p-8 bg-white rounded-2xl border border-[#00342b]/20 space-y-6 shadow-lg shadow-[#00342b]/5">
+            <div>
+              <h3 className="font-bold text-lg text-[#00342b]">Add / Register Driver</h3>
+              <p className="text-xs text-[#3f4945] mt-1">
+                Drivers can sign in at <span className="font-mono font-semibold">/driver/login</span> using their 10-digit mobile number (or email) and PIN/password.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div>
+                <label className="block text-sm font-semibold text-[#3f4945] mb-2">Driver Name *</label>
+                <input name="name" required minLength={2} placeholder="e.g., Bikram Das"
+                  className="w-full px-4 py-3 rounded-xl border border-[#bfc9c4] focus:ring-2 focus:ring-[#00affe] outline-none bg-[#f8fafb]" />
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-[#3f4945] mb-2">Mobile Number *</label>
+                <input name="phone_number" required placeholder="e.g., 9876543210"
+                  className="w-full px-4 py-3 rounded-xl border border-[#bfc9c4] focus:ring-2 focus:ring-[#00affe] outline-none bg-[#f8fafb]" />
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-[#3f4945] mb-2">Email (optional)</label>
+                <input name="email" type="email" placeholder="Auto-generated from mobile if blank"
+                  className="w-full px-4 py-3 rounded-xl border border-[#bfc9c4] focus:ring-2 focus:ring-[#00affe] outline-none bg-[#f8fafb]" />
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-[#3f4945] mb-2">Login PIN / Password * (min 6 chars)</label>
+                <input name="password" type="password" required minLength={6} placeholder="e.g., 123456"
+                  className="w-full px-4 py-3 rounded-xl border border-[#bfc9c4] focus:ring-2 focus:ring-[#00affe] outline-none bg-[#f8fafb]" />
+              </div>
+            </div>
+            <div className="flex justify-end pt-2 border-t border-[#bfc9c4]/30">
+              <button type="submit" disabled={loading}
+                className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-50">
+                {loading ? 'Saving...' : 'Save Driver'}
+              </button>
+            </div>
+          </form>
+        )}
 
         {showVehicleForm && (
           <form action={handleVehicleSubmit} className="p-8 bg-white rounded-2xl border border-[#00342b]/20 space-y-6 shadow-lg shadow-[#00342b]/5">
@@ -1363,7 +1452,13 @@ export default function FleetClient({
               <div key={v.id} className="glass-card p-5 rounded-xl border border-white/40 flex flex-col gap-4 group hover:-translate-y-1 transition-transform duration-300">
                 <div className="w-full h-40 rounded-lg bg-[#e6e8e9] overflow-hidden relative flex items-center justify-center text-[#3f4945]">
                   {v.image_url ? (
-                    <Image src={v.image_url} alt={v.name} fill className="object-contain p-2 group-hover:scale-105 transition-transform duration-500" unoptimized />
+                    <Image
+                      src={resolveStaticImage(v.image_url) || v.image_url}
+                      alt={v.name}
+                      fill
+                      sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+                      className="object-contain p-2 group-hover:scale-105 transition-transform duration-500"
+                    />
                   ) : (
                     <span className="material-symbols-outlined text-5xl">directions_bus</span>
                   )}
@@ -1391,6 +1486,30 @@ export default function FleetClient({
                       <span className="text-[#3f4945] font-medium truncate">{v.features}</span>
                     </div>
                   )}
+                  <div className="pt-2 border-t border-[#bfc9c4]/20 space-y-1.5">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-[#3f4945] flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px] text-[#006493]">badge</span>
+                      Allotted Driver (GPS)
+                    </label>
+                    <select
+                      value={v.assigned_driver_id || ''}
+                      disabled={allottingVehicleId === v.id}
+                      onChange={(e) => handleAssignVehicleDriver(v.id, e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-[#bfc9c4] bg-white text-xs font-semibold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe] disabled:opacity-50"
+                    >
+                      <option value="">-- Unassigned --</option>
+                      {drivers.map((d) => (
+                        <option
+                          key={d.id}
+                          value={d.id}
+                          disabled={d.verification_status === 'suspended'}
+                        >
+                          {d.name} {d.phone_number ? `(${d.phone_number})` : d.email ? `(${d.email})` : ''}
+                          {d.verification_status === 'suspended' ? ' (Suspended)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
             ))}

@@ -7,24 +7,25 @@ import LiveBookingsRefresher from '@/components/LiveBookingsRefresher'
 import ClearHistoryButton from '@/components/ClearHistoryButton'
 import AnimatedTableBody from '@/components/AnimatedTableBody'
 import Image from 'next/image'
+import { resolveStaticImage } from '@/lib/staticAssets'
+import { getCachedAuthSession } from '@/lib/authServer'
 
 export const dynamic = 'force-dynamic'
 
 export default async function OperatorDashboard() {
   const supabase = await createClient()
 
-  // Authenticate user
-  const { data: { user } } = await supabase.auth.getUser()
+  // Authenticate user (request-memoized across PlatformShell & page)
+  const { user } = await getCachedAuthSession()
   if (!user) {
     redirect('/login')
   }
 
-  // Get user profile
-  const { data: profile, error: profileError } = await supabase
-    .from('users')
-    .select('*')
-    .eq('id', user.id)
-    .single()
+  // Get user profile and vehicles in parallel
+  const [{ data: profile, error: profileError }, { data: vehicles }] = await Promise.all([
+    supabase.from('users').select('*').eq('id', user.id).single(),
+    supabase.from('vehicles').select('*').eq('owner_id', user.id).is('deleted_at', null),
+  ])
 
   if (profileError || profile?.role !== 'operator') {
     return (
@@ -37,13 +38,6 @@ export default async function OperatorDashboard() {
       </div>
     )
   }
-
-  // Fetch operator's vehicles
-  const { data: vehicles } = await supabase
-    .from('vehicles')
-    .select('*')
-    .eq('owner_id', user.id)
-    .is('deleted_at', null)
 
   const vehicleIds = vehicles?.map(v => v.id) || []
 
@@ -211,7 +205,13 @@ export default async function OperatorDashboard() {
                   <div key={v.id} className="glass-card electric-glow p-5 rounded-xl border border-white/40 flex flex-col gap-4 group hover:-translate-y-1 transition-transform duration-300">
                     <div className="w-full h-32 rounded-lg bg-[#e6e8e9] overflow-hidden relative flex items-center justify-center text-[#3f4945]">
                       {v.image_url ? (
-                        <Image src={v.image_url} alt={v.name} fill className="object-contain p-2 group-hover:scale-105 transition-transform duration-500" unoptimized />
+                        <Image
+                          src={resolveStaticImage(v.image_url) || v.image_url}
+                          alt={v.name}
+                          fill
+                          sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 25vw"
+                          className="object-contain p-2 group-hover:scale-105 transition-transform duration-500"
+                        />
                       ) : (
                         <span className="material-symbols-outlined text-4xl">directions_bus</span>
                       )}
@@ -300,7 +300,7 @@ export default async function OperatorDashboard() {
                         if (sched?.departure_time) {
                           const dt = new Date(sched.departure_time)
                           if (!isNaN(dt.getTime())) {
-                            formattedTime = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+                            formattedTime = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })
                           } else {
                             formattedTime = sched.departure_time.substring(0, 5)
                           }
@@ -351,7 +351,7 @@ export default async function OperatorDashboard() {
                                 <>
                                   <div className="font-medium">
                                     {b.travel_date
-                                      ? new Date(b.travel_date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })
+                                      ? new Date(b.travel_date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'Asia/Kolkata' })
                                       : '—'}
                                   </div>
                                   {b.occasion && (

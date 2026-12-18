@@ -8,6 +8,10 @@ import { createTicketBooking, createWholeVehicleBooking, searchSchedules, getTod
 import { createClient } from "@/utils/supabase/client";
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import BroadcastAlertBanner, { BroadcastNotificationItem } from "@/components/common/BroadcastAlertBanner";
+import { DEFAULT_PLATFORM_SETTINGS, PlatformSettings } from "@/lib/platformSettingsShared";
+import { usePlatformSettings } from "@/hooks/usePlatformSettings";
+import { resolveStaticImage } from "@/lib/staticAssets";
+import { sortSchedulesByRealtime } from "@/lib/scheduleSorting";
 
 type Location = Database['public']['Tables']['locations']['Row'];
 type Vehicle = Database['public']['Tables']['vehicles']['Row'];
@@ -19,6 +23,9 @@ interface HomeClientProps {
   initialUser?: { id: string; email?: string } | null;
   initialTodaySchedules?: TodayScheduleItem[];
   initialTab?: 'book' | 'track';
+  initialPlatformSettings?: PlatformSettings;
+  initialTodayDate?: string;
+  initialNowMs?: number;
 }
 
 type BookingResult = {
@@ -36,8 +43,13 @@ export default function HomeClient({
   initialBroadcasts = [],
   initialUser = null,
   initialTodaySchedules = [],
-  initialTab = 'book'
+  initialTab = 'book',
+  initialPlatformSettings = DEFAULT_PLATFORM_SETTINGS,
+  initialTodayDate,
+  initialNowMs
 }: HomeClientProps) {
+  const platformSettings = usePlatformSettings(initialPlatformSettings);
+  const [nowMs, setNowMs] = useState<number>(() => initialNowMs ?? 0);
   const [currentUser, setCurrentUser] = useState<{ id: string; email?: string } | null>(initialUser || null);
   const [todaySchedules, setTodaySchedules] = useState<TodayScheduleItem[]>(initialTodaySchedules || []);
   const [trackLoading, setTrackLoading] = useState(false);
@@ -49,6 +61,11 @@ export default function HomeClient({
       (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' })
     );
   }, [vehicles]);
+
+  const orderedTodaySchedules = useMemo(() => {
+    if (!nowMs) return todaySchedules;
+    return sortSchedulesByRealtime(todaySchedules, nowMs);
+  }, [todaySchedules, nowMs]);
 
   const switchHeroTab = (tab: 'book' | 'track') => {
     setHeroTab(tab);
@@ -84,17 +101,23 @@ export default function HomeClient({
   };
 
   const [availableSchedules, setAvailableSchedules] = useState<AvailableSchedule[]>([]);
+  const orderedAvailableSchedules = useMemo(() => {
+    if (!nowMs) return availableSchedules;
+    return sortSchedulesByRealtime(availableSchedules, nowMs);
+  }, [availableSchedules, nowMs]);
   const [searchLoading, setSearchLoading] = useState(false);
   
-  const getTodayString = () => {
-    const today = new Date();
-    const year = today.getFullYear();
-    const month = String(today.getMonth() + 1).padStart(2, '0');
-    const day = String(today.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
+  const getTodayIstString = () =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
 
-  const [searchParams, setSearchParams] = useState({ seats: '1', travelDate: getTodayString() });
+  const todayDate = initialTodayDate || getTodayIstString();
+
+  const [searchParams, setSearchParams] = useState({ seats: '1', travelDate: todayDate });
 
   const [busLoading, setBusLoading] = useState(false);
   const [busResult, setBusResult] = useState<BookingResult | null>(null);
@@ -110,27 +133,18 @@ export default function HomeClient({
   useEffect(() => {
     const supabase = createClient();
 
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (user) {
-        setCurrentUser({ id: user.id, email: user.email });
-        currentUserRef.current = { id: user.id, email: user.email };
-        if (todaySchedules.length === 0) {
-          getTodaySchedules().then((res) => {
-            if (res.success && res.schedules) {
-              setTodaySchedules(res.schedules);
-            }
-          });
-        }
-      }
-    });
+    const syncClock = setTimeout(() => setNowMs(Date.now()), 0);
+    const clockTick = setInterval(() => setNowMs(Date.now()), 30000);
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'INITIAL_SESSION') return;
+
       const u = session?.user;
       if (u) {
         const loggedUser = { id: u.id, email: u.email };
         setCurrentUser(loggedUser);
         currentUserRef.current = loggedUser;
-        getTodaySchedules().then((res) => {
+        getTodaySchedules(true).then((res) => {
           if (res.success && res.schedules) {
             setTodaySchedules(res.schedules);
           }
@@ -142,10 +156,30 @@ export default function HomeClient({
       }
     });
 
-    // Subscribe to realtime changes on schedules table so hero section updates live
-    const channelName = `home-today-schedules-${Date.now()}`;
+    return () => {
+      clearTimeout(syncClock);
+      clearInterval(clockTick);
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Only open the live schedules & telemetry Realtime channel when the user activates Track Bus Live
+  useEffect(() => {
+    if (heroTab !== 'track') return;
+    const supabase = createClient();
+
+    const syncFreshSchedules = () => {
+      if (currentUserRef.current) {
+        getTodaySchedules(true).then((res) => {
+          if (res.success && res.schedules) {
+            setTodaySchedules(res.schedules);
+          }
+        });
+      }
+    };
+
     const schedulesChannel = supabase
-      .channel(channelName)
+      .channel('home-today-schedules')
       .on(
         'postgres_changes',
         {
@@ -153,29 +187,28 @@ export default function HomeClient({
           schema: 'public',
           table: 'schedules'
         },
-        () => {
-          // Guard: Only query server action if user is authenticated
-          if (currentUserRef.current) {
-            getTodaySchedules().then((res) => {
-              if (res.success && res.schedules) {
-                setTodaySchedules(res.schedules);
-              }
-            });
-          }
-        }
+        syncFreshSchedules
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'trip_locations'
+        },
+        syncFreshSchedules
       )
       .subscribe();
 
     return () => {
-      subscription.unsubscribe();
       supabase.removeChannel(schedulesChannel);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [heroTab]);
 
   const refreshTodaySchedules = async () => {
     setTrackLoading(true);
     try {
-      const res = await getTodaySchedules();
+      const res = await getTodaySchedules(true);
       if (res.success && res.schedules) {
         setTodaySchedules(res.schedules);
       }
@@ -194,6 +227,7 @@ export default function HomeClient({
   };
 
   const toggleBusSelection = (busId: string) => {
+    if (!platformSettings.whole_bus_booking_enabled) return;
 
     setSelectedBuses((prev) =>
       prev.includes(busId)
@@ -421,7 +455,7 @@ export default function HomeClient({
                         <div className="w-8 h-8 border-3 border-[#006493]/20 border-t-[#006493] rounded-full animate-spin mb-3" />
                         <p className="text-xs font-bold text-[#00342b]">Fetching today&apos;s departures...</p>
                       </div>
-                    ) : todaySchedules.length === 0 ? (
+                    ) : orderedTodaySchedules.length === 0 ? (
                       <div className="p-8 bg-[#f8fafb] rounded-2xl border border-[#e1e3e4] text-center space-y-3">
                         <span className="material-symbols-outlined text-4xl text-gray-400">directions_bus</span>
                         <h4 className="font-bold text-[#00342b] text-base">No Runs Scheduled for Today Yet</h4>
@@ -438,7 +472,7 @@ export default function HomeClient({
                       </div>
                     ) : (
                       <div className="flex flex-col gap-3 max-h-[360px] overflow-y-auto pr-1 custom-scrollbar" data-testid="today-schedules-list">
-                        {todaySchedules.map((schedule) => {
+                        {orderedTodaySchedules.map((schedule) => {
                           const origin = schedule.routes?.origin?.name || 'Silchar';
                           const dest = schedule.routes?.destination?.name || 'Sribhumi';
                           const busName = schedule.vehicles?.name || 'Transit Coach';
@@ -455,6 +489,7 @@ export default function HomeClient({
                           const isLive = schedule.status === 'in_transit';
                           const isBoarding = schedule.status === 'boarding';
                           const isPaused = schedule.status === 'paused';
+                          const isDepartedEarlier = !isLive && !isBoarding && !isPaused && nowMs > 0 && !isNaN(depDate.getTime()) && depDate.getTime() < nowMs;
 
                           return (
                             <div
@@ -469,51 +504,17 @@ export default function HomeClient({
                               data-testid={`schedule-card-${schedule.id}`}
                             >
                               <div className="flex items-start justify-between gap-2">
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-bold text-[#00342b] text-base">{busName} {schedule.vehicles?.is_ac ? <span className="text-[10px] px-1 py-0.5 bg-blue-100 text-blue-800 rounded">AC</span> : <span className="text-[10px] px-1 py-0.5 bg-gray-100 text-gray-800 rounded">Non-AC</span>}</span>
-                                    {regNo && (
-                                      <span className="text-[10px] font-mono bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded">
-                                        {regNo}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="w-full mt-3 flex flex-wrap items-center gap-1.5 p-2.5 bg-gray-50 border border-gray-100 rounded-xl">
-                                    {(() => {
-                                      let allStops = [];
-                                      if (schedule.station_times && schedule.station_times.length > 0) {
-                                        allStops = schedule.station_times;
-                                      } else {
-                                        const stops = schedule.routes?.route_stops || [];
-                                        allStops = [
-                                          { name: origin, time: depTimeStr },
-                                          ...stops.sort((a,b) => a.stop_order - b.stop_order).map(s => ({ name: s.location?.name || s.custom_name || 'Stop', time: '--:--' })),
-                                          { name: dest, time: !isNaN(new Date(schedule.arrival_time).getTime()) ? new Date(schedule.arrival_time).toLocaleTimeString('en-IN', {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                  hour12: true,
-                                  timeZone: 'Asia/Kolkata'
-                                }) : schedule.arrival_time }
-                                        ];
-                                      }
-
-                                      return allStops.map((st, idx) => (
-                                        <div key={idx} className="flex items-center gap-1.5">
-                                          <div className="flex flex-col items-center min-w-[40px]">
-                                            <span className="text-[11px] font-bold text-[#00342b] leading-tight text-center">{st.name}</span>
-                                            <span className="text-[9px] font-bold text-[#006493]">{st.time}</span>
-                                          </div>
-                                          {idx < allStops.length - 1 && (
-                                            <span className="material-symbols-outlined text-[14px] text-[#00affe]/50 -mt-2">arrow_forward</span>
-                                          )}
-                                        </div>
-                                      ));
-                                    })()}
-                                  </div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-bold text-[#00342b] text-base">{busName} {schedule.vehicles?.is_ac ? <span className="text-[10px] px-1 py-0.5 bg-blue-100 text-blue-800 rounded">AC</span> : <span className="text-[10px] px-1 py-0.5 bg-gray-100 text-gray-800 rounded">Non-AC</span>}</span>
                                 </div>
 
-                                {/* Status Badge */}
-                                <div>
+                                {/* Right Side: Bus Number & Status Badge */}
+                                <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                  {regNo && (
+                                    <span className="text-[11px] font-mono font-semibold bg-gray-100 text-gray-700 border border-gray-200 px-2 py-0.5 rounded-md">
+                                      {regNo}
+                                    </span>
+                                  )}
                                   {isLive ? (
                                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-[#e8f5e9] text-[#2e7d32] border border-[#a5d6a7]">
                                       <span className="relative flex h-2 w-2">
@@ -530,12 +531,45 @@ export default function HomeClient({
                                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
                                       Paused
                                     </span>
-                                  ) : (
+                                  ) : !isDepartedEarlier ? (
                                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                                      Scheduled
+                                      Upcoming
                                     </span>
-                                  )}
+                                  ) : null}
                                 </div>
+                              </div>
+
+                              <div className="w-full flex flex-wrap items-center gap-1.5 p-2.5 bg-gray-50 border border-gray-100 rounded-xl">
+                                {(() => {
+                                  let allStops = [];
+                                  if (schedule.station_times && schedule.station_times.length > 0) {
+                                    allStops = schedule.station_times;
+                                  } else {
+                                    const stops = schedule.routes?.route_stops || [];
+                                    allStops = [
+                                      { name: origin, time: depTimeStr },
+                                      ...stops.sort((a,b) => a.stop_order - b.stop_order).map(s => ({ name: s.location?.name || s.custom_name || 'Stop', time: '--:--' })),
+                                      { name: dest, time: !isNaN(new Date(schedule.arrival_time).getTime()) ? new Date(schedule.arrival_time).toLocaleTimeString('en-IN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                hour12: true,
+                                timeZone: 'Asia/Kolkata'
+                              }) : schedule.arrival_time }
+                                    ];
+                                  }
+
+                                  return allStops.map((st, idx) => (
+                                    <div key={idx} className="flex items-center gap-1.5">
+                                      <div className="flex flex-col items-center min-w-[40px]">
+                                        <span className="text-[11px] font-bold text-[#00342b] leading-tight text-center">{st.name}</span>
+                                        <span className="text-[9px] font-bold text-[#006493]">{st.time}</span>
+                                      </div>
+                                      {idx < allStops.length - 1 && (
+                                        <span className="material-symbols-outlined text-[14px] text-[#00affe]/50 -mt-2">arrow_forward</span>
+                                      )}
+                                    </div>
+                                  ));
+                                })()}
                               </div>
 
                               {schedule.pause_reason && (
@@ -547,20 +581,27 @@ export default function HomeClient({
 
 
 
-                              {/* Action Button: Route to /bookings/track/[scheduleId] */}
-                              <Link
-                                href={`/bookings/track/${schedule.id}`}
-                                className="w-full bg-[#004d40] hover:bg-[#00382d] text-white py-2.5 px-4 rounded-xl font-bold text-xs sm:text-sm shadow-sm hover:shadow transition-all flex items-center justify-center gap-1.5 group"
-                                data-testid={`track-button-${schedule.id}`}
-                              >
-                                <span className="material-symbols-outlined text-[16px] text-[#00affe] group-hover:scale-110 transition-transform">
-                                  near_me
-                                </span>
-                                Track Bus Live
-                                <span className="material-symbols-outlined text-[14px] group-hover:translate-x-0.5 transition-transform">
-                                  arrow_forward
-                                </span>
-                              </Link>
+                              {/* Action Button: Show Track Bus Live only when driver has shared live GPS */}
+                              {schedule.has_live_location ? (
+                                <Link
+                                  href={`/bookings/track/${schedule.id}`}
+                                  className="w-full bg-[#004d40] hover:bg-[#00382d] text-white py-2.5 px-4 rounded-xl font-bold text-xs sm:text-sm shadow-sm hover:shadow transition-all flex items-center justify-center gap-1.5 group"
+                                  data-testid={`track-button-${schedule.id}`}
+                                >
+                                  <span className="material-symbols-outlined text-[16px] text-[#00affe] group-hover:scale-110 transition-transform">
+                                    near_me
+                                  </span>
+                                  Track Bus Live
+                                  <span className="material-symbols-outlined text-[14px] group-hover:translate-x-0.5 transition-transform">
+                                    arrow_forward
+                                  </span>
+                                </Link>
+                              ) : (
+                                <div className="w-full py-2 px-3 rounded-xl bg-gray-100 text-gray-500 text-xs font-semibold text-center flex items-center justify-center gap-1.5">
+                                  <span className="material-symbols-outlined text-[15px]">location_off</span>
+                                  Live location not shared by driver yet
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -568,6 +609,28 @@ export default function HomeClient({
                     )}
                   </div>
                 )
+              ) : !platformSettings.ticket_booking_enabled ? (
+                <div className="p-8 bg-gradient-to-b from-amber-50/70 to-white rounded-3xl flex flex-col items-center text-center border border-amber-200 shadow-sm space-y-4">
+                  <div className="w-16 h-16 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center shadow-inner">
+                    <span className="material-symbols-outlined text-3xl">pause_circle</span>
+                  </div>
+                  <div className="space-y-2">
+                    <h3 className="text-xl font-bold text-[#00342b]">
+                      Ticket Booking Temporarily Unavailable
+                    </h3>
+                    <p className="text-sm text-[#3f4945] leading-relaxed max-w-md">
+                      {platformSettings.ticket_booking_unavailable_message}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => switchHeroTab('track')}
+                    className="px-6 py-2.5 rounded-xl bg-[#004d40] text-white text-sm font-bold hover:bg-[#00382d] transition flex items-center gap-2"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">near_me</span>
+                    Track Bus Live Instead
+                  </button>
+                </div>
               ) : ticketResult?.error && ticketResult.error === 'AUTH_REQUIRED' ? (
                 <div className="p-6 bg-[#004d40]/5 border border-[#004d40]/10 rounded-2xl flex flex-col items-center text-center shadow-sm">
                   <span className="material-symbols-outlined text-4xl text-[#006493] mb-2">account_circle</span>
@@ -692,7 +755,7 @@ export default function HomeClient({
                       <label htmlFor="travelDate" className="text-sm font-semibold text-[#3f4945] ml-1">Travel Date</label>
                       <div className="flex items-center gap-3 bg-white border border-[#bfc9c4] rounded-xl px-4 py-3 focus-within:ring-2 focus-within:ring-[#00affe] transition-all overflow-hidden">
                         <span className="material-symbols-outlined text-[#006493]">calendar_today</span>
-                        <input id="travelDate" type="date" name="travelDate" defaultValue={getTodayString()} required min={new Date().toISOString().split('T')[0]} className="bg-transparent border-none p-0 focus:ring-0 text-base w-full text-[#00342b] font-semibold outline-none" />
+                        <input id="travelDate" type="date" name="travelDate" defaultValue={todayDate} required min={todayDate} className="bg-transparent border-none p-0 focus:ring-0 text-base w-full text-[#00342b] font-semibold outline-none" />
                       </div>
                     </div>
                     <div className="space-y-2">
@@ -734,15 +797,23 @@ export default function HomeClient({
                   </div>
                   
                   <div className="flex flex-col gap-3 max-h-[350px] overflow-y-auto pr-2 custom-scrollbar">
-                    {availableSchedules.map((schedule) => {
-                      const depTime = new Date(schedule.departure_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                      const arrTime = new Date(schedule.arrival_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    {orderedAvailableSchedules.map((schedule, schedIdx) => {
+                      const depDateObj = new Date(schedule.departure_time)
+                      const depTime = depDateObj.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
+                      const arrTime = new Date(schedule.arrival_time).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
                       const busName = schedule.vehicles?.name || 'Bus'
+                      const isUpcoming = nowMs === 0 || (!isNaN(depDateObj.getTime()) && depDateObj.getTime() >= nowMs)
+                      const isFirstUpcoming = schedIdx === 0 && isUpcoming
                       
                       return (
-                        <div key={schedule.id} className="bg-white/80 border border-white p-4 rounded-2xl shadow-sm hover:shadow-md transition-shadow flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div key={schedule.id} className={`bg-white/80 border p-4 rounded-2xl shadow-sm hover:shadow-md transition-shadow flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${isFirstUpcoming ? 'border-[#00affe]/60 ring-1 ring-[#00affe]/30' : 'border-white'}`}>
                           <div>
-                            <h4 className="font-bold text-[#00342b] text-lg flex items-center gap-2">{busName} {schedule.vehicles?.is_ac ? <span className="text-[10px] px-1.5 py-0.5 bg-blue-100 text-blue-800 rounded">AC</span> : <span className="text-[10px] px-1.5 py-0.5 bg-gray-100 text-gray-800 rounded">Non-AC</span>}</h4>
+                            <h4 className="font-bold text-[#00342b] text-lg flex items-center gap-2 flex-wrap">
+                              {busName}
+                              {schedule.vehicles?.is_ac ? <span className="text-[10px] px-1.5 py-0.5 bg-blue-100 text-blue-800 rounded">AC</span> : <span className="text-[10px] px-1.5 py-0.5 bg-gray-100 text-gray-800 rounded">Non-AC</span>}
+                              {isFirstUpcoming && <span className="text-[10px] px-2 py-0.5 bg-[#004d40] text-white rounded-full font-bold">Starts Next</span>}
+                              {!isUpcoming && <span className="text-[10px] px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full font-semibold">Earlier Today</span>}
+                            </h4>
                             <div className="flex items-center gap-2 text-sm text-[#3f4945] mt-1">
                               <span className="font-semibold text-[#006493]">{depTime}</span>
                               <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
@@ -790,18 +861,34 @@ export default function HomeClient({
         </div>
 
         <form action={handleWholeVehicleBooking}>
+          {!platformSettings.whole_bus_booking_enabled && (
+            <div className="mb-8 p-6 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-start sm:items-center gap-4 shadow-sm">
+              <div className="w-12 h-12 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-2xl">pause_circle</span>
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-[#00342b]">
+                  Whole Bus Booking Temporarily Unavailable
+                </h3>
+                <p className="text-sm text-[#3f4945]">
+                  {platformSettings.whole_bus_booking_unavailable_message}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Form Actions for whole booking */}
-          <div className="bg-white rounded-[16px] shadow-sm p-6 mb-10 grid grid-cols-1 md:grid-cols-2 gap-5 border border-black/5 luminous-shadow relative z-10">
+          <div className={`bg-white rounded-[16px] shadow-sm p-6 mb-10 grid grid-cols-1 md:grid-cols-2 gap-5 border border-black/5 luminous-shadow relative z-10 ${!platformSettings.whole_bus_booking_enabled ? 'opacity-60 pointer-events-none select-none' : ''}`}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 col-span-1 md:col-span-2">
               <div className="space-y-2">
-                <label htmlFor="travelDate" className="text-sm font-semibold text-[#3f4945] ml-1">Travel Date</label>
+                <label htmlFor="wholeBusTravelDate" className="text-sm font-semibold text-[#3f4945] ml-1">Travel Date</label>
                 <input
-                  id="travelDate"
+                  id="wholeBusTravelDate"
                   type="date"
                   name="travelDate"
-                  defaultValue={getTodayString()}
+                  defaultValue={todayDate}
                   required
-                  min={new Date().toISOString().split('T')[0]}
+                  min={todayDate}
                   className="w-full border border-[#bfc9c4] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe] bg-[#f8fafb]"
                 />
               </div>
@@ -874,7 +961,7 @@ export default function HomeClient({
             {/* Removed Static Inline Button as requested */}
 
             {/* Smooth Sliding Floating Bar */}
-            <div className={`fixed bottom-0 left-0 w-full bg-white shadow-[0_-10px_40px_-15px_rgba(0,0,0,0.15)] border-t border-gray-100 p-4 md:p-6 z-[100] flex justify-between items-center transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${selectedBuses.length > 0 ? 'translate-y-0' : 'translate-y-full'}`}>
+            <div className={`fixed bottom-0 left-0 w-full bg-white shadow-[0_-10px_40px_-15px_rgba(0,0,0,0.15)] border-t border-gray-100 p-4 md:p-6 z-[100] flex justify-between items-center transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${selectedBuses.length > 0 && platformSettings.whole_bus_booking_enabled ? 'translate-y-0' : 'translate-y-full'}`}>
               <div className="max-w-7xl mx-auto w-full flex justify-between items-center">
                 <p className="text-sm md:text-base font-semibold text-[#3f4945]">
                   {selectedBuses.length} bus{selectedBuses.length > 1 ? 'es' : ''} selected
@@ -897,9 +984,9 @@ export default function HomeClient({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 pb-32">
-            {sortedVehicles.map((bus) => {
-              const selected = selectedBuses.includes(bus.id);
+          <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 pb-32 ${!platformSettings.whole_bus_booking_enabled ? 'opacity-60 pointer-events-none' : ''}`}>
+            {sortedVehicles.map((bus, busIdx) => {
+              const selected = platformSettings.whole_bus_booking_enabled && selectedBuses.includes(bus.id);
               return (
                 <div 
                   key={bus.id} 
@@ -909,10 +996,13 @@ export default function HomeClient({
                   <div className="relative h-56 overflow-hidden bg-gray-50 flex items-center justify-center">
                     {bus.image_url ? (
                       <Image
-                        src={bus.image_url}
+                        src={resolveStaticImage(bus.image_url) || bus.image_url}
                         alt={bus.name}
                         width={600}
                         height={400}
+                        sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+                        loading={busIdx < 3 ? 'eager' : 'lazy'}
+                        placeholder={typeof resolveStaticImage(bus.image_url) === 'object' ? 'blur' : 'empty'}
                         className="w-full h-full object-contain p-4 group-hover:scale-105 transition-transform duration-500"
                       />
                     ) : (

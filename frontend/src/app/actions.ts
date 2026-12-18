@@ -1,8 +1,26 @@
 'use server'
 
 import { createClient } from '@/utils/supabase/server'
-import { revalidatePath } from 'next/cache'
+import { revalidatePath, updateTag } from 'next/cache'
 import { bookingRatelimit } from '@/lib/ratelimit'
+import { getPlatformSettings } from '@/lib/platformSettings'
+import { getCachedAuthSession } from '@/lib/authServer'
+import { getCachedTodaySchedulesRaw, fetchTodaySchedulesFresh } from '@/lib/cachedPublicData'
+import { sortSchedulesByRealtime } from '@/lib/scheduleSorting'
+
+async function ensureBookingChannelAvailable(channel: 'ticket' | 'whole_bus'): Promise<string | null> {
+  const settings = await getPlatformSettings()
+  if (settings.maintenance_mode) {
+    return settings.maintenance_message || 'Server is currently under maintenance. Please check back shortly.'
+  }
+  if (channel === 'ticket' && !settings.ticket_booking_enabled) {
+    return settings.ticket_booking_unavailable_message
+  }
+  if (channel === 'whole_bus' && !settings.whole_bus_booking_enabled) {
+    return settings.whole_bus_booking_unavailable_message
+  }
+  return null
+}
 
 // --- Rate Limiter (Upstash Redis) ---
 async function checkRateLimit(userId: string): Promise<boolean> {
@@ -26,6 +44,11 @@ function generateBookingReference(): string {
 
 // --- Ticket Booking ---
 export async function searchSchedules(pickupId: string, destinationId: string, travelDate: string, seats: number) {
+  const unavailableReason = await ensureBookingChannelAvailable('ticket')
+  if (unavailableReason) {
+    return { success: false, error: unavailableReason }
+  }
+
   const supabase = await createClient()
 
   if (!pickupId || !destinationId || !travelDate || seats < 1) {
@@ -71,14 +94,19 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
   if (validRouteIds.length === 0) {
     return { success: false, error: 'No active route found for these locations.' }
   }
-  const travelDateObj = new Date(travelDate)
-  
+  const trimmedDate = travelDate.trim()
+  const isIsoDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)
+  const travelDateObj = isIsoDateOnly
+    ? new Date(`${trimmedDate}T00:00:00+05:30`)
+    : new Date(trimmedDate)
+
   if (isNaN(travelDateObj.getTime())) {
     return { success: false, error: 'Invalid travel date.' }
   }
 
-  const nextDay = new Date(travelDateObj)
-  nextDay.setDate(nextDay.getDate() + 1)
+  const nextDay = isIsoDateOnly
+    ? new Date(`${trimmedDate}T23:59:59.999+05:30`)
+    : new Date(travelDateObj.getTime() + 24 * 60 * 60 * 1000)
 
   const { data: schedules, error: scheduleError } = await supabase
     .from('schedules')
@@ -88,13 +116,14 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
       arrival_time, 
       available_seats, 
       base_fare,
+      status,
       vehicles(name, registration_number, features)
     `)
     .in('route_id', validRouteIds)
     .eq('status', 'scheduled')
     .is('deleted_at', null)
     .gte('departure_time', travelDateObj.toISOString())
-    .lt('departure_time', nextDay.toISOString())
+    .lte('departure_time', nextDay.toISOString())
     .gte('available_seats', seats)
     .order('departure_time', { ascending: true })
 
@@ -173,10 +202,17 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     };
   });
 
-  return { success: true, schedules: formattedSchedules }
+  const orderedSchedules = sortSchedulesByRealtime(formattedSchedules, Date.now())
+
+  return { success: true, schedules: orderedSchedules }
 }
 
 export async function createTicketBooking(formData: FormData) {
+  const unavailableReason = await ensureBookingChannelAvailable('ticket')
+  if (unavailableReason) {
+    return { success: false, error: unavailableReason }
+  }
+
   const supabase = await createClient()
 
   // 1. Authenticate user
@@ -280,6 +316,11 @@ export async function createTicketBooking(formData: FormData) {
 // --- Whole Vehicle Booking ---
 export async function createWholeVehicleBooking(formData: FormData) {
   try {
+    const unavailableReason = await ensureBookingChannelAvailable('whole_bus')
+    if (unavailableReason) {
+      return { success: false, error: unavailableReason }
+    }
+
     const supabase = await createClient()
 
     // 1. Authenticate user
@@ -396,6 +437,7 @@ export interface TodayScheduleItem {
   base_fare: number | null
   status: 'scheduled' | 'boarding' | 'in_transit' | 'completed' | 'cancelled' | 'paused'
   pause_reason: string | null
+  has_live_location?: boolean
   vehicles: {
     id?: string
     name: string
@@ -415,7 +457,12 @@ export interface TodayScheduleItem {
   } | null
 }
 
-export async function getTodayIstRange(): Promise<{ startIso: string; endIso: string; todayDateStr: string }> {
+export async function getTodayIstRange(): Promise<{
+  startIso: string
+  endIso: string
+  todayDateStr: string
+  nowMs: number
+}> {
   const now = new Date()
   const istFormatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
@@ -427,147 +474,84 @@ export async function getTodayIstRange(): Promise<{ startIso: string; endIso: st
   const startIso = new Date(`${todayDateStr}T00:00:00+05:30`).toISOString()
   const endIso = new Date(`${todayDateStr}T23:59:59.999+05:30`).toISOString()
 
-  return { startIso, endIso, todayDateStr }
+  return { startIso, endIso, todayDateStr, nowMs: now.getTime() }
+}
+
+export async function revalidateTrackingSchedules() {
+  updateTag('schedules')
+  revalidatePath('/')
 }
 
 /**
  * Fetches today's active/available bus runs for logged-in users.
- * Automatically incorporates recurring daily schedules generated by the nightly cron job.
+ * Pass fresh=true on client refreshes / realtime updates to bypass the 10s SSR cache.
  */
-export async function getTodaySchedules(): Promise<{
+export async function getTodaySchedules(fresh = false): Promise<{
   success: boolean
   error?: string
   schedules?: TodayScheduleItem[]
 }> {
-  const supabase = await createClient()
-
-  // 1. Authenticate user - feature is for logged-in users
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
+  // 1. Authenticate user via local JWT verification - feature is for logged-in users
+  const { user } = await getCachedAuthSession()
+  if (!user) {
     return { success: false, error: 'AUTH_REQUIRED', schedules: [] }
   }
 
   // 2. Compute date boundaries for today in Asia/Kolkata (IST)
   const { startIso, endIso } = await getTodayIstRange()
 
+  // 3. Read today's active/available & live runs
+  const supabase = await createClient()
+  const [{ data: rawSchedules, error }, { data: recentTelemetry }] = await Promise.all([
+    fresh
+      ? fetchTodaySchedulesFresh(startIso, endIso)
+      : getCachedTodaySchedulesRaw(startIso, endIso),
+    supabase
+      .from('trip_locations')
+      .select('schedule_id')
+      .order('recorded_at', { ascending: false })
+      .limit(200),
+  ])
 
-  // 3. Query today's active/available runs (scheduled, boarding, in_transit)
-  const { data: todayRuns, error: todayError } = await supabase
-    .from('schedules')
-    .select(`
-      id,
-      departure_time,
-      arrival_time,
-      available_seats,
-      total_seats,
-      base_fare,
-      status,
-      pause_reason,
-      station_times,
-      vehicles (
-        id,
-        name,
-        registration_number,
-        image_url,
-        features
-      ),
-      routes (
-        id,
-        distance_km,
-        estimated_duration_mins,
-        origin:locations!routes_origin_id_fkey ( id, name ),
-        destination:locations!routes_destination_id_fkey ( id, name ),
-        route_stops ( stop_order, custom_name, location:locations ( name ) )
-      )
-    `)
-    .is('deleted_at', null)
-    .in('status', ['scheduled', 'boarding', 'in_transit', 'paused'])
-    .gte('departure_time', startIso)
-    .lte('departure_time', endIso)
-    .order('departure_time', { ascending: true })
-
-  if (todayError) {
-    console.error('Error fetching today schedules:', todayError)
+  if (error) {
+    console.error('Error fetching today schedules:', error)
     return { success: false, error: 'Database error fetching today schedules.', schedules: [] }
   }
 
-  // 4. Also fetch any runs currently actively in_transit, paused, or boarding (including cross-midnight runs departing in last 24h)
-  const yesterdayStartIso = new Date(new Date(startIso).getTime() - 24 * 60 * 60 * 1000).toISOString()
-  const { data: activeRuns, error: activeError } = await supabase
-    .from('schedules')
-    .select(`
-      id,
-      departure_time,
-      arrival_time,
-      available_seats,
-      total_seats,
-      base_fare,
-      status,
-      pause_reason,
-      station_times,
-      vehicles (
-        id,
-        name,
-        registration_number,
-        image_url,
-        features
-      ),
-      routes (
-        id,
-        distance_km,
-        estimated_duration_mins,
-        origin:locations!routes_origin_id_fkey ( id, name ),
-        destination:locations!routes_destination_id_fkey ( id, name ),
-        route_stops ( stop_order, custom_name, location:locations ( name ) )
-      )
-    `)
-    .is('deleted_at', null)
-    .in('status', ['in_transit', 'boarding', 'paused'])
-    .gte('departure_time', yesterdayStartIso)
-    .order('departure_time', { ascending: true })
+  const liveScheduleIds = new Set<string>(
+    (recentTelemetry || []).map((row) => row.schedule_id).filter(Boolean)
+  )
 
-  if (activeError) {
-    console.error('Error fetching in_transit/boarding/paused schedules:', activeError)
-  }
+  // Arrange buses in real time so live/boarding and the soonest upcoming bus appear first serially
+  const sortedSchedules = sortSchedulesByRealtime(rawSchedules, Date.now())
 
-  // Deduplicate runs by id
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const scheduleMap = new Map<string, any>()
-  for (const item of (todayRuns || [])) {
-    scheduleMap.set(item.id, item)
-  }
-  for (const item of (activeRuns || [])) {
-    scheduleMap.set(item.id, item)
-  }
+  const formatted = sortedSchedules.map((schedule: any) => {
+    const hasLiveLocation =
+      liveScheduleIds.has(schedule.id) &&
+      schedule.status !== 'completed' &&
+      schedule.status !== 'cancelled'
 
-  // Status priority for live tracking: in_transit (1) -> paused (2) -> boarding (3) -> scheduled (4)
-  const statusPriority: Record<string, number> = {
-    'in_transit': 1,
-    'paused': 2,
-    'boarding': 3,
-    'scheduled': 4
-  }
-
-  // Sort by status priority first, then chronological by departure_time
-  const sortedSchedules = Array.from(scheduleMap.values()).sort((a, b) => {
-    const priorityA = statusPriority[a.status] || 99
-    const priorityB = statusPriority[b.status] || 99
-    if (priorityA !== priorityB) {
-      return priorityA - priorityB
+    if (!schedule.vehicles) {
+      return {
+        ...schedule,
+        has_live_location: hasLiveLocation,
+      }
     }
-    return new Date(a.departure_time).getTime() - new Date(b.departure_time).getTime()
+    const features = schedule.vehicles.features || ''
+    return {
+      ...schedule,
+      has_live_location: hasLiveLocation,
+      vehicles: {
+        ...schedule.vehicles,
+        is_ac: features.includes('AC') && !features.includes('Non-AC'),
+      },
+    }
   })
-
-  sortedSchedules.forEach(schedule => {
-    if (schedule.vehicles) {
-      const features = schedule.vehicles.features || "";
-      schedule.vehicles.is_ac = features.includes("AC") && !features.includes("Non-AC");
-    }
-  });
 
   return {
     success: true,
-    schedules: sortedSchedules as TodayScheduleItem[]
+    schedules: formatted as TodayScheduleItem[],
   }
 }
 

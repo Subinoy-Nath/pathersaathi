@@ -3,13 +3,14 @@ import { redirect } from 'next/navigation'
 import Link from 'next/link'
 import CustomerCancelButton from '@/components/CustomerCancelButton'
 import LiveBookingsRefresher from '@/components/LiveBookingsRefresher'
+import { getCachedAuthSession } from '@/lib/authServer'
 
 export const dynamic = 'force-dynamic'
 
 export default async function BookingsPage() {
   const supabase = await createClient()
 
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user } = await getCachedAuthSession()
   if (!user) {
     redirect('/login')
   }
@@ -53,6 +54,18 @@ export default async function BookingsPage() {
     .eq('customer_id', user.id)
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
+
+  const bookingScheduleIds = Array.from(
+    new Set((bookings || []).map((b) => b.schedule_id).filter((id): id is string => Boolean(id)))
+  )
+  let liveScheduleIds = new Set<string>()
+  if (bookingScheduleIds.length > 0) {
+    const { data: liveTelemetry } = await supabase
+      .from('trip_locations')
+      .select('schedule_id')
+      .in('schedule_id', bookingScheduleIds)
+    liveScheduleIds = new Set((liveTelemetry || []).map((row) => row.schedule_id))
+  }
 
   return (
     <div className="min-h-screen bg-[#f8fafb] py-10 px-4 sm:px-6 lg:px-8 pt-24">
@@ -111,7 +124,7 @@ export default async function BookingsPage() {
               if (schedule?.departure_time) {
                 const dt = new Date(schedule.departure_time)
                 if (!isNaN(dt.getTime())) {
-                  formattedTime = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+                  formattedTime = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })
                 } else {
                   formattedTime = schedule.departure_time.substring(0, 5)
                 }
@@ -195,7 +208,11 @@ export default async function BookingsPage() {
                       <div className="flex flex-wrap items-center gap-3">
                         <CustomerCancelButton bookingId={booking.id} status={booking.status} />
 
-                        {booking.schedule_id && (booking.status === 'approved' || schedule?.status === 'in_transit') && (
+                        {booking.schedule_id &&
+                          (booking.status === 'approved' || schedule?.status === 'in_transit') &&
+                          schedule?.status !== 'completed' &&
+                          schedule?.status !== 'cancelled' &&
+                          liveScheduleIds.has(booking.schedule_id) && (
                           <Link
                             href={`/bookings/track/${booking.schedule_id}`}
                             className="inline-flex items-center gap-2 bg-[#004D40] hover:bg-[#00382d] text-white px-4 py-2 rounded-xl text-sm font-bold shadow-md hover:shadow-lg transition-all duration-200 active:scale-95"

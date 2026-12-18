@@ -1,16 +1,13 @@
 'use client'
 
-import React, { useState, useEffect, useRef, use, useCallback } from 'react'
+import React, { useState, useEffect, useRef, use, useCallback, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/utils/supabase/client'
 import { useScreenWakeLock } from '@/hooks/useScreenWakeLock'
 import { useDriverLocation } from '@/hooks/useDriverLocation'
 import { offlineBuffer } from '@/utils/offlineGpsBuffer'
-import {
-  playTripEndCue,
-  isAudioMuted,
-  setAudioMuted
-} from '@/utils/audio'
+import { revalidateTrackingSchedules } from '@/app/actions'
+import { playTripEndCue, isAudioMuted, setAudioMuted } from '@/utils/audio'
 import {
   Wifi,
   WifiOff,
@@ -22,13 +19,18 @@ import {
   AlertTriangle,
   Compass,
   Coffee,
-  AlertOctagon
+  AlertOctagon,
+  Crosshair,
+  PauseCircle,
+  PlayCircle,
+  ArrowLeft
 } from 'lucide-react'
 
 interface ScheduleDetails {
   id: string
   vehicle_id: string
   driver_id: string | null
+  assigned_driver_id: string | null
   status: string
   departure_time: string
   vehicleName: string
@@ -38,19 +40,20 @@ interface ScheduleDetails {
 }
 
 export default function DriverTripHUDPage({
-  params
+  params,
 }: {
   params: Promise<{ scheduleId: string }>
 }) {
   const resolvedParams = use(params)
   const scheduleId = resolvedParams.scheduleId
   const router = useRouter()
-  const supabase = createClient()
+  const supabase = useMemo(() => createClient(), [])
 
   // Hardware Hooks
   const wakeLock = useScreenWakeLock()
   const [schedule, setSchedule] = useState<ScheduleDetails | null>(null)
   const [currentUserId, setCurrentUserId] = useState<string>('')
+  const [notAllottedError, setNotAllottedError] = useState<string | null>(null)
   const [audioMuteState, setAudioMuteState] = useState<boolean>(() => isAudioMuted())
   const [loadingSchedule, setLoadingSchedule] = useState<boolean>(true)
   const [endingTrip, setEndingTrip] = useState<boolean>(false)
@@ -58,23 +61,26 @@ export default function DriverTripHUDPage({
   const [secondsSinceSync, setSecondsSinceSync] = useState<number>(0)
 
   // Hold-to-end 2000ms state
-  const [holdProgress, setHoldProgress] = useState<number>(0) // 0 to 100%
+  const [holdProgress, setHoldProgress] = useState<number>(0)
   const isHoldingRef = useRef<boolean>(false)
   const holdStartTimeRef = useRef<number>(0)
   const animFrameRef = useRef<number | null>(null)
+  const hasAutoStartedRef = useRef<boolean>(false)
 
   // Driver Location Hook
   const location = useDriverLocation({
     scheduleId,
     vehicleId: schedule?.vehicle_id || '',
-    driverId: currentUserId || schedule?.driver_id || ''
+    driverId: currentUserId || schedule?.driver_id || schedule?.assigned_driver_id || '',
   })
 
   // Timer for seconds since last sync
   useEffect(() => {
     const interval = setInterval(() => {
       if (location.lastSyncedAt) {
-        setSecondsSinceSync(Math.max(0, Math.round((Date.now() - location.lastSyncedAt.getTime()) / 1000)))
+        setSecondsSinceSync(
+          Math.max(0, Math.round((Date.now() - location.lastSyncedAt.getTime()) / 1000))
+        )
       }
     }, 1000)
     return () => clearInterval(interval)
@@ -89,38 +95,47 @@ export default function DriverTripHUDPage({
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Load Schedule & Vehicle Details
+  // Load Schedule & Vehicle Details and verify driver allotment
   useEffect(() => {
     let isMounted = true
 
     const loadData = async () => {
       try {
-        const { data: { user } } = await supabase.auth.getUser()
+        const {
+          data: { user },
+        } = await supabase.auth.getUser()
         if (!user) {
           router.push('/driver/login')
           return
         }
         if (isMounted) setCurrentUserId(user.id)
 
-        const { data: schedData, error } = await supabase
-          .from('schedules')
-          .select(`
-            id,
-            vehicle_id,
-            driver_id,
-            status,
-            departure_time,
-            vehicles (
-              name,
-              registration_number
-            ),
-            routes (
-              origin:locations!routes_origin_id_fkey ( name ),
-              destination:locations!routes_destination_id_fkey ( name )
+        const [{ data: profile }, { data: schedData, error }] = await Promise.all([
+          supabase.from('users').select('role').eq('id', user.id).single(),
+          supabase
+            .from('schedules')
+            .select(
+              `
+              id,
+              vehicle_id,
+              driver_id,
+              status,
+              departure_time,
+              vehicles (
+                name,
+                registration_number,
+                owner_id,
+                assigned_driver_id
+              ),
+              routes (
+                origin:locations!routes_origin_id_fkey ( name ),
+                destination:locations!routes_destination_id_fkey ( name )
+              )
+            `
             )
-          `)
-          .eq('id', scheduleId)
-          .single()
+            .eq('id', scheduleId)
+            .single(),
+        ])
 
         if (error || !schedData) {
           console.error('Schedule fetch error:', error)
@@ -128,27 +143,45 @@ export default function DriverTripHUDPage({
           return
         }
 
-        if (isMounted) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const v = schedData.vehicles as any
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const r = schedData.routes as any
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const v = schedData.vehicles as any
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const r = schedData.routes as any
 
+        const isAllotted =
+          schedData.driver_id === user.id ||
+          v?.assigned_driver_id === user.id ||
+          v?.owner_id === user.id ||
+          profile?.role === 'server'
+
+        if (!isAllotted) {
+          if (isMounted) {
+            setNotAllottedError(
+              'আপনি এই বাসে নির্ধারিত নন / You are not allotted to this bus or schedule.'
+            )
+            setLoadingSchedule(false)
+          }
+          return
+        }
+
+        if (isMounted) {
           setSchedule({
             id: schedData.id,
             vehicle_id: schedData.vehicle_id,
             driver_id: schedData.driver_id,
+            assigned_driver_id: v?.assigned_driver_id || null,
             status: schedData.status,
             departure_time: schedData.departure_time,
             vehicleName: v?.name || 'Bus',
             vehicleReg: v?.registration_number || 'AS-10-XXXX',
             originName: r?.origin?.name || 'Origin',
-            destName: r?.destination?.name || 'Destination'
+            destName: r?.destination?.name || 'Destination',
           })
           setLoadingSchedule(false)
         }
       } catch (err) {
         console.error('Failed to initialize driver HUD:', err)
+        if (isMounted) setLoadingSchedule(false)
       }
     }
 
@@ -159,12 +192,13 @@ export default function DriverTripHUDPage({
     }
   }, [scheduleId, supabase, router])
 
-  // Automatically begin GPS tracking once schedule data is ready
+  // Automatically begin GPS tracking once allotted schedule data is ready (runs once)
   useEffect(() => {
-    if (schedule?.vehicle_id && !location.isTracking) {
+    if (schedule?.vehicle_id && currentUserId && !hasAutoStartedRef.current) {
+      hasAutoStartedRef.current = true
       location.startTracking()
     }
-  }, [schedule, location])
+  }, [schedule?.vehicle_id, currentUserId, location])
 
   // Toggle Audio Mute
   const toggleAudio = () => {
@@ -173,15 +207,17 @@ export default function DriverTripHUDPage({
     setAudioMuted(next)
   }
 
-  // Quick Action Buttons (Rest Stop, Traffic Delay)
+  // Quick Action Buttons (Rest Stop, Traffic Delay) via SECURITY DEFINER RPC
   const handleBroadcastQuickNote = async (note: string) => {
     try {
       setQuickNoteStatus(note)
-      await supabase
-        .from('schedules')
-        .update({ pause_reason: `Driver Update: ${note}` })
-        .eq('id', scheduleId)
-
+      const { error } = await supabase.rpc('driver_post_status_note', {
+        p_schedule_id: scheduleId,
+        p_note: `Driver Update: ${note}`,
+      })
+      if (error) {
+        console.warn('Failed to post driver note:', error)
+      }
       setTimeout(() => setQuickNoteStatus(null), 3000)
     } catch (err) {
       console.warn('Failed to post driver note:', err)
@@ -194,12 +230,10 @@ export default function DriverTripHUDPage({
     location.stopTracking()
 
     try {
-      // 1. Flush any pending offline buffer points
       await offlineBuffer.replayAll(supabase)
 
-      // 2. Call atomic driver_end_trip RPC
       const { data, error } = await supabase.rpc('driver_end_trip', {
-        p_schedule_id: scheduleId
+        p_schedule_id: scheduleId,
       })
 
       if (error) {
@@ -212,13 +246,9 @@ export default function DriverTripHUDPage({
         console.warn('driver_end_trip notice:', res.error)
       }
 
-      // 3. Play completion chime
       playTripEndCue()
-
-      // 4. Release Wake Lock
+      await revalidateTrackingSchedules().catch(() => {})
       await wakeLock.releaseLock()
-
-      // 5. Navigate to completion summary
       router.push(`/driver/summary/${scheduleId}`)
     } catch (err) {
       console.error('Failed to end trip cleanly:', err)
@@ -260,6 +290,25 @@ export default function DriverTripHUDPage({
     setHoldProgress(0)
   }
 
+  if (notAllottedError) {
+    return (
+      <div className="min-h-screen bg-[#001712] text-white flex flex-col items-center justify-center p-6 max-w-xl mx-auto w-full text-center space-y-5">
+        <div className="w-16 h-16 rounded-full bg-red-500/20 border border-red-400/40 flex items-center justify-center text-red-400">
+          <AlertTriangle className="w-8 h-8" />
+        </div>
+        <h1 className="text-xl font-extrabold">Access Denied / অনুমতি নেই</h1>
+        <p className="text-sm text-white/75">{notAllottedError}</p>
+        <button
+          type="button"
+          onClick={() => router.push('/driver')}
+          className="px-6 py-3 rounded-2xl bg-[#00E676] text-black font-extrabold text-sm flex items-center gap-2"
+        >
+          <ArrowLeft className="w-4 h-4" /> Return to Driver Cockpit
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen bg-[#001712] text-white flex flex-col justify-between p-4 sm:p-6 max-w-xl mx-auto w-full select-none">
       {/* HUD Header Bar */}
@@ -267,27 +316,52 @@ export default function DriverTripHUDPage({
         {/* Transmission radar pulse */}
         <div className="flex items-center gap-2.5">
           <div className="relative flex items-center justify-center">
-            <div className={`w-3.5 h-3.5 rounded-full ${location.isOnline ? 'bg-[#00E676]' : 'bg-[#FFB300]'}`} />
-            {location.isOnline && (
+            <div
+              className={`w-3.5 h-3.5 rounded-full ${
+                !location.isTracking
+                  ? 'bg-white/40'
+                  : location.isOnline
+                  ? 'bg-[#00E676]'
+                  : 'bg-[#FFB300]'
+              }`}
+            />
+            {location.isTracking && location.isOnline && (
               <div className="absolute w-6 h-6 rounded-full bg-[#00E676]/30 animate-ping" />
             )}
           </div>
           <div>
             <div className="text-xs font-black tracking-wider uppercase text-white flex items-center gap-1.5">
-              <span>{location.isOnline ? 'GPS লাইভ চলছে' : '⚠️ অফলাইন মোড'}</span>
-              <span className="text-[10px] text-white/50">| {location.isOnline ? 'TRANSMITTING' : 'BUFFERING'}</span>
+              <span>
+                {!location.isTracking
+                  ? 'GPS বিরতি / PAUSED'
+                  : location.isOnline
+                  ? 'GPS লাইভ চলছে'
+                  : '⚠️ অফলাইন মোড'}
+              </span>
+              <span className="text-[10px] text-white/50">
+                | {location.isTracking ? (location.isOnline ? 'TRANSMITTING' : 'BUFFERING') : 'PAUSED'}
+              </span>
             </div>
             <div className="text-[10px] text-white/60 font-mono">
               {location.lastSyncedAt
-                ? `Synced ${secondsSinceSync}s ago`
-                : 'Connecting to satellite...'}
+                ? `Synced ${secondsSinceSync}s ago • ${location.pingCount} pings`
+                : location.isTracking
+                ? 'Acquiring phone GPS lock...'
+                : 'Tap Resume to share phone GPS'}
             </div>
           </div>
         </div>
 
         {/* Status controls */}
         <div className="flex items-center gap-2">
-          {/* Audio toggle */}
+          <button
+            type="button"
+            onClick={() => router.push('/driver')}
+            className="p-2.5 rounded-xl bg-[#002B22] border border-[#004D40] text-white/80 active:scale-95"
+            title="Back to Cockpit"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={toggleAudio}
@@ -301,7 +375,6 @@ export default function DriverTripHUDPage({
             )}
           </button>
 
-          {/* Network indicator */}
           <div className="p-2.5 rounded-xl bg-[#002B22] border border-[#004D40]">
             {location.isOnline ? (
               <Wifi className="w-4 h-4 text-[#00E676]" />
@@ -311,6 +384,23 @@ export default function DriverTripHUDPage({
           </div>
         </div>
       </div>
+
+      {/* GPS Warning / Permission Banner */}
+      {location.error && (
+        <div className="my-2 bg-red-950/70 border border-red-500/60 rounded-2xl p-3 flex items-center justify-between gap-3 text-red-100 text-xs">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <span className="font-semibold">{location.error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={location.sendCurrentLocationNow}
+            className="px-2.5 py-1 rounded-lg bg-red-500 text-white font-bold shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Offline Alert Banner if cellular drops */}
       {!location.isOnline && (
@@ -333,7 +423,7 @@ export default function DriverTripHUDPage({
       )}
 
       {/* Main HUD Metrics Container */}
-      <div className="my-auto py-2 space-y-4">
+      <div className="my-auto py-2 space-y-3.5">
         {/* Speedometer & Satellite Health Card */}
         <div className="bg-[#002B22] border-2 border-[#00E676]/40 rounded-3xl p-5 shadow-[0_12px_40px_rgba(0,0,0,0.6)] relative overflow-hidden">
           <div className="grid grid-cols-2 gap-4 items-center">
@@ -344,12 +434,12 @@ export default function DriverTripHUDPage({
               </div>
               <div className="flex items-baseline gap-1">
                 <span className="text-5xl sm:text-6xl font-black font-mono tracking-tight text-white">
-                  {location.speed !== null ? location.speed : '০'}
+                  {location.speed !== null ? location.speed : '0'}
                 </span>
                 <span className="text-sm font-bold text-[#00E676]">KM/H</span>
               </div>
-              <div className="text-[11px] text-white/50 font-mono mt-1">
-                Accuracy: ±{location.accuracy ? Math.round(location.accuracy) : 4}m
+              <div className="text-[11px] text-white/60 font-mono mt-1">
+                Accuracy: ±{location.accuracy ? Math.round(location.accuracy) : '--'}m
               </div>
             </div>
 
@@ -362,11 +452,52 @@ export default function DriverTripHUDPage({
                 {schedule?.destName || 'Terminus'}
               </div>
               <div className="text-xs text-[#00affe] font-bold mt-1">
-                {location.heading ? `${Math.round(location.heading)}° Compass` : 'Satellite Tracking'}
+                {location.heading ? `${Math.round(location.heading)}° Compass` : 'Phone GPS Active'}
               </div>
               <div className="text-[11px] text-white/50 truncate mt-1">
                 {schedule?.vehicleName} ({schedule?.vehicleReg})
               </div>
+            </div>
+          </div>
+
+          {/* Live Coordinates & Sharing Controls */}
+          <div className="mt-4 pt-3 border-t border-[#004D40]/70 flex items-center justify-between gap-2 text-xs">
+            <div className="font-mono text-white/80 truncate">
+              {location.latitude !== null && location.longitude !== null ? (
+                <span>
+                  📍 {location.latitude.toFixed(5)}, {location.longitude.toFixed(5)}
+                </span>
+              ) : (
+                <span className="text-white/50">Waiting for phone GPS coordinates...</span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={location.sendCurrentLocationNow}
+                className="px-2.5 py-1.5 rounded-xl bg-[#00E676] text-black font-extrabold text-[11px] flex items-center gap-1 active:scale-95"
+              >
+                <Crosshair className="w-3.5 h-3.5" /> Ping Now
+              </button>
+              <button
+                type="button"
+                onClick={location.isTracking ? location.stopTracking : location.startTracking}
+                className={`px-2.5 py-1.5 rounded-xl font-bold text-[11px] flex items-center gap-1 border active:scale-95 ${
+                  location.isTracking
+                    ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                    : 'bg-[#00E676]/20 border-[#00E676]/40 text-[#00E676]'
+                }`}
+              >
+                {location.isTracking ? (
+                  <>
+                    <PauseCircle className="w-3.5 h-3.5" /> Pause
+                  </>
+                ) : (
+                  <>
+                    <PlayCircle className="w-3.5 h-3.5" /> Resume
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>
@@ -390,7 +521,8 @@ export default function DriverTripHUDPage({
                 ? new Date(schedule.departure_time).toLocaleTimeString('en-IN', {
                     hour: '2-digit',
                     minute: '2-digit',
-                    hour12: true
+                    hour12: true,
+                    timeZone: 'Asia/Kolkata',
                   })
                 : 'Today'}
             </div>
@@ -429,7 +561,6 @@ export default function DriverTripHUDPage({
 
       {/* Footer Area: Hold-to-End Button & Wake Lock Indicator */}
       <div className="space-y-3 pt-2">
-        {/* Massive 80px 2000ms Hold-to-End Trip Button */}
         <div className="relative">
           <button
             type="button"
@@ -442,7 +573,6 @@ export default function DriverTripHUDPage({
             onTouchCancel={cancelHold}
             className="w-full h-[80px] bg-[#FF3B30] hover:bg-[#e03026] text-white font-extrabold text-xl sm:text-2xl rounded-3xl flex items-center justify-center gap-3 relative overflow-hidden shadow-[0_8px_30px_rgba(255,59,48,0.4)] active:scale-[0.98] transition-all cursor-pointer"
           >
-            {/* Visual Circular/Linear Progress Fill Overlay */}
             <div
               className="absolute left-0 top-0 bottom-0 bg-white/35 transition-all duration-75 pointer-events-none"
               style={{ width: `${holdProgress}%` }}
@@ -459,14 +589,15 @@ export default function DriverTripHUDPage({
                   <span className="text-base sm:text-lg">■ যাত্রা শেষ করুন / END TRIP</span>
                 </div>
                 <div className="text-[11px] font-normal text-white/90">
-                  {holdProgress > 0 ? `ধরে রাখুন... ${Math.round(holdProgress)}%` : '২ সেকেন্ড চেপে ধরে রাখুন (Hold 2 Seconds)'}
+                  {holdProgress > 0
+                    ? `ধরে রাখুন... ${Math.round(holdProgress)}%`
+                    : '২ সেকেন্ড চেপে ধরে রাখুন (Hold 2 Seconds)'}
                 </div>
               </div>
             )}
           </button>
         </div>
 
-        {/* Active Wake Lock Confirmation */}
         <div className="text-center flex items-center justify-center gap-1.5 text-xs text-white/50">
           <Lock className="w-3.5 h-3.5 text-[#00E676]" />
           <span>স্ক্রিন লক চালু আছে • আলো বন্ধ হবে না (Screen Wake Lock Active)</span>

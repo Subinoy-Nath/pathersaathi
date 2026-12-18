@@ -1,10 +1,19 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react'
+
+const emptySubscribe = () => () => {}
+const getWakeLockSnapshot = () =>
+  typeof navigator !== 'undefined' && 'wakeLock' in navigator
+const getWakeLockServerSnapshot = () => false
 
 export function useScreenWakeLock() {
   const [isLocked, setIsLocked] = useState<boolean>(false)
-  const [isSupported] = useState<boolean>(() => typeof navigator !== 'undefined' && 'wakeLock' in navigator)
+  const isSupported = useSyncExternalStore(
+    emptySubscribe,
+    getWakeLockSnapshot,
+    getWakeLockServerSnapshot
+  )
   const wakeLockRef = useRef<WakeLockSentinel | null>(null)
   const shouldLockRef = useRef<boolean>(false)
 

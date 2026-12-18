@@ -54,3 +54,22 @@ export function normalizeIndianPhoneNumber(input: string): PhoneNormalizationRes
     normalized: cleaned,
   }
 }
+
+/**
+ * Normalizes an optional phone input, returning { phone: null } when blank.
+ */
+export function parseOptionalIndianPhone(
+  raw: string | null | undefined,
+  label?: string
+): { phone: string | null; error?: string } {
+  const trimmed = raw?.trim() || ''
+  if (!trimmed) {
+    return { phone: null }
+  }
+  const res = normalizeIndianPhoneNumber(trimmed)
+  if (!res.valid) {
+    const baseErr = res.error || 'Invalid phone number.'
+    return { phone: null, error: label ? `${label}: ${baseErr}` : baseErr }
+  }
+  return { phone: res.normalized }
+}

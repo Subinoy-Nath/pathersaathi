@@ -299,6 +299,62 @@ export type Database = {
         }
         Relationships: []
       }
+      platform_settings: {
+        Row: {
+          header_notice_enabled: boolean
+          header_notice_message: string
+          header_notice_variant: string
+          id: number
+          maintenance_message: string
+          maintenance_mode: boolean
+          maintenance_title: string
+          ticket_booking_enabled: boolean
+          ticket_booking_unavailable_message: string
+          updated_at: string
+          updated_by: string | null
+          whole_bus_booking_enabled: boolean
+          whole_bus_booking_unavailable_message: string
+        }
+        Insert: {
+          header_notice_enabled?: boolean
+          header_notice_message?: string
+          header_notice_variant?: string
+          id?: number
+          maintenance_message?: string
+          maintenance_mode?: boolean
+          maintenance_title?: string
+          ticket_booking_enabled?: boolean
+          ticket_booking_unavailable_message?: string
+          updated_at?: string
+          updated_by?: string | null
+          whole_bus_booking_enabled?: boolean
+          whole_bus_booking_unavailable_message?: string
+        }
+        Update: {
+          header_notice_enabled?: boolean
+          header_notice_message?: string
+          header_notice_variant?: string
+          id?: number
+          maintenance_message?: string
+          maintenance_mode?: boolean
+          maintenance_title?: string
+          ticket_booking_enabled?: boolean
+          ticket_booking_unavailable_message?: string
+          updated_at?: string
+          updated_by?: string | null
+          whole_bus_booking_enabled?: boolean
+          whole_bus_booking_unavailable_message?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "platform_settings_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       recurring_schedule_templates: {
         Row: {
           base_fare: number
@@ -742,6 +798,7 @@ export type Database = {
       }
       vehicles: {
         Row: {
+          assigned_driver_id: string | null
           capacity_seats: number
           created_at: string
           deleted_at: string | null
@@ -761,6 +818,7 @@ export type Database = {
           vehicle_type: string
         }
         Insert: {
+          assigned_driver_id?: string | null
           capacity_seats: number
           created_at?: string
           deleted_at?: string | null
@@ -780,6 +838,7 @@ export type Database = {
           vehicle_type?: string
         }
         Update: {
+          assigned_driver_id?: string | null
           capacity_seats?: number
           created_at?: string
           deleted_at?: string | null
@@ -799,6 +858,13 @@ export type Database = {
           vehicle_type?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "vehicles_assigned_driver_id_fkey"
+            columns: ["assigned_driver_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "vehicles_owner_id_fkey"
             columns: ["owner_id"]
@@ -840,6 +906,14 @@ export type Database = {
         Returns: boolean
       }
       driver_end_trip: { Args: { p_schedule_id: string }; Returns: Json }
+      driver_is_allotted_to_schedule: {
+        Args: { p_schedule_id: string; p_user_id?: string }
+        Returns: boolean
+      }
+      driver_post_status_note: {
+        Args: { p_note: string; p_schedule_id: string }
+        Returns: Json
+      }
       driver_start_trip: { Args: { p_schedule_id: string }; Returns: Json }
       expire_stale_bookings: { Args: never; Returns: number }
       generate_rolling_schedules: {
@@ -851,6 +925,10 @@ export type Database = {
         Args: { p_vehicle_id: string }
         Returns: boolean
       }
+      operator_promote_user_to_driver: {
+        Args: { p_identifier: string; p_name?: string }
+        Returns: Json
+      }
       purge_stale_trip_locations: {
         Args: { p_retention_days?: number }
         Returns: number
@@ -860,6 +938,32 @@ export type Database = {
         Returns: undefined
       }
       run_rls_tests: { Args: never; Returns: Json }
+      server_promote_user_to_operator: {
+        Args: {
+          p_business_name?: string
+          p_identifier: string
+          p_name?: string
+          p_whatsapp_number?: string
+        }
+        Returns: Json
+      }
+      server_update_operator_details: {
+        Args: {
+          p_business_name?: string
+          p_name: string
+          p_phone_number?: string
+          p_user_id: string
+          p_whatsapp_number?: string
+        }
+        Returns: Json
+      }
+      server_update_operator_status: {
+        Args: {
+          p_user_id: string
+          p_verification_status: string
+        }
+        Returns: Json
+      }
       update_booking_status_atomic: {
         Args: {
           p_actor_id: string

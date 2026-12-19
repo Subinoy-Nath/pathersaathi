@@ -5,20 +5,24 @@
 
 ---
 
-# December 19, 2026 — Interactive Bus Seat Selection, Safe Error Handling, Input Validation & Searchable Locations
+# December 19, 2026 — Interactive Bus Seat Selection, Security Hardening, Header Notice Marquee & Unique Auth Identifiers
 
 **Date**: December 19, 2026 (2026-12-19)  
 **Author**: Subinoy Nath  
-**Milestone**: Integer-Numbered Seat Map, Double-Booking Locks, Global Error Sanitization & Searchable Route Inputs  
+**Milestone**: Integer-Numbered Seat Map, Double-Booking Locks, Global Error Sanitization, Searchable Route Inputs, Server Console Resilience & Unique Email/Phone Guards  
 **Files Modified**:
 - `supabase/migrations/20261219000001_schedule_seat_bookings.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261219000002_unique_email_phone_guard.sql` (new, applied to remote Supabase)
 - `frontend/src/types/database.types.ts`
 - `frontend/src/lib/busSeatLayout.ts` (new)
 - `frontend/src/lib/errorMessages.ts` (new)
 - `frontend/src/lib/inputValidation.ts` (new)
+- `frontend/src/lib/uniqueAccountCheck.ts` (new)
 - `frontend/src/components/booking/BusSeatMap.tsx` (new)
 - `frontend/src/components/booking/SeatSelectionModal.tsx` (new)
 - `frontend/src/components/common/SearchableLocationSelect.tsx` (new)
+- `frontend/src/components/common/HeaderNoticeBar.tsx`
+- `frontend/src/app/globals.css`
 - `frontend/src/app/actions.ts`
 - `frontend/src/app/HomeClient.tsx`
 - `frontend/src/app/bookings/actions.ts`
@@ -27,6 +31,7 @@
 - `frontend/src/app/operator/page.tsx`
 - `frontend/src/app/operator/fleet/actions.ts`
 - `frontend/src/app/server/actions.ts`
+- `frontend/src/app/server/ServerClient.tsx`
 - `frontend/src/app/profile/actions.ts`
 - `frontend/src/app/auth/actions.ts`
 - `frontend/src/app/auth/callback/route.ts`
@@ -41,7 +46,7 @@
 - `frontend/package.json`
 
 ## Overview
-Delivered an end-to-end interactive bus seat selection flow backed by PostgreSQL partial-unique locking to prevent double bookings, replaced raw SQL/Supabase error leaks across the entire website with safe user-facing messages, hardened server actions and PostgREST filters against malformed/injection inputs, and upgraded pickup/destination fields to searchable comboboxes.
+Delivered an end-to-end interactive bus seat selection flow backed by PostgreSQL partial-unique locking to prevent double bookings, replaced raw SQL/Supabase error leaks across the entire website with safe user-facing messages, hardened server actions and PostgREST filters against malformed/injection inputs, upgraded pickup/destination fields to searchable comboboxes, hardened the Server Console controls saving flow with a smooth scrolling marquee for long header announcements, and enforced unique login email and phone numbers across the database and all account creation/update flows.
 
 ## 1. Interactive Bus Seat Selection & Double-Booking Protection
 - **Database Migration** (`supabase/migrations/20261219000001_schedule_seat_bookings.sql`, applied live):
@@ -71,7 +76,23 @@ Delivered an end-to-end interactive bus seat selection flow backed by PostgreSQL
 - Added `frontend/src/components/common/SearchableLocationSelect.tsx` allowing users to type letters to filter locations (prefix matches ranked first, matched text highlighted, keyboard navigation, clear button, and duplicate selection prevention).
 - Wired into `HomeClient.tsx` with **`Search pickup`** and **`Search destination`** placeholders while preserving selections when modifying search.
 
-## 5. Verification
+## 5. Server Console Controls Resilience & Scrolling Header Notice Bar
+- **Server Controls Save Fix** (`frontend/src/app/server/actions.ts`, `frontend/src/app/server/ServerClient.tsx`):
+  - Wrapped `updatePlatformControls()` in `try/catch` with safe error responses and isolated `updateTag('platform-settings')` (with `revalidateTag('platform-settings', 'max')` fallback) and `revalidatePath()` calls so cache glitches cannot mask saved updates.
+  - Rolled back optimistic quick-toggle states in `ServerClient.tsx` on failure, logged exceptions for diagnostics, added stale-deployment refresh guidance, and switched type imports to `@/lib/platformSettingsShared`.
+- **Auto-Scrolling Header Announcement Marquee** (`frontend/src/components/common/HeaderNoticeBar.tsx`, `frontend/src/app/globals.css`):
+  - Used a `ResizeObserver` to keep short announcements centered and static while overflowing announcements flow smoothly across the header bar (`48px/sec`, clamped `14s–50s`) with a pinned icon, seamless looping, hover-to-pause, and `prefers-reduced-motion` support.
+
+## 6. Unique Login Email & Phone Enforcement
+- **Database Migration** (`supabase/migrations/20261219000002_unique_email_phone_guard.sql`, applied live):
+  - Added `trg_normalize_user_identifiers` trigger to store `email` trimmed/lowercase and `phone_number` trimmed, and re-asserted partial unique indexes for active (`deleted_at IS NULL`) accounts.
+  - Updated `handle_new_user()` so `unique_violation` (`23505`) is re-raised instead of silently swallowed, preventing orphaned Auth users without a profile row.
+- **Server-Side Helper & Flow Guards** (`frontend/src/lib/uniqueAccountCheck.ts`, `errorMessages.ts`, `login/actions.ts`, `profile/actions.ts`, `server/actions.ts`, `operator/fleet/actions.ts`):
+  - Added boolean-only `checkUniqueEmailAndPhone()` helper using the admin client (zero PII exposure or public enumeration).
+  - Enforced pre-checks in customer signup (plus empty-`identities` obfuscated duplicate email detection), profile phone updates, operator creation, and driver creation—cleaning up newly created Auth users on concurrent `23505` conflicts.
+
+## 7. Verification
+- **Database migrations**: Both `20261219000001_schedule_seat_bookings.sql` and `20261219000002_unique_email_phone_guard.sql` applied cleanly to remote Supabase.
 - **Unit tests**: 24/24 passing across `busSeatLayout.test.ts`, `errorMessages.test.ts`, and `inputValidation.test.ts`.
 - **ESLint**: 0 errors, 0 warnings across touched files.
 - **Production build (`next build`)**: Succeeded cleanly with exit code `0`.

@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "npx tsx --test src/utils/phone.test.ts src/lib/sms/sms.test.ts src/tests/driverAssignmentFlow.test.ts",
+    "test": "npx tsx --test src/utils/phone.test.ts src/lib/sms/sms.test.ts src/tests/busSeatLayout.test.ts src/tests/errorMessages.test.ts src/tests/inputValidation.test.ts src/tests/driverAssignmentFlow.test.ts",
     "clean": "rm -rf .next"
   },
   "dependencies": {

@@ -2,8 +2,14 @@
 
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
+import { getSafeErrorMessage } from '@/lib/errorMessages'
+import { isValidUuid } from '@/lib/inputValidation'
 
 export async function cancelBooking(bookingId: string) {
+  if (!isValidUuid(bookingId)) {
+    return { error: 'Invalid booking reference.' }
+  }
+
   const supabase = await createClient()
 
   const { data: { user } } = await supabase.auth.getUser()
@@ -18,7 +24,13 @@ export async function cancelBooking(bookingId: string) {
   })
 
   if (rpcError) {
-    return { error: rpcError.message || 'Failed to cancel booking' }
+    return {
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to cancel booking. Please try again.',
+        'cancelBooking'
+      ),
+    }
   }
 
   revalidatePath('/bookings')

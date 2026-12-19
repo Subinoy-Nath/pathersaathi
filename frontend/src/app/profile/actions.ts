@@ -2,6 +2,7 @@
 
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
+import { getSafeAuthErrorMessage, getSafeErrorMessage } from '@/lib/errorMessages'
 
 // Strict Indian phone number format
 const PHONE_REGEX = /^\+91[0-9]{10}$/
@@ -39,7 +40,14 @@ export async function updateProfile(formData: FormData) {
     .eq('id', user.id)
 
   if (updateError) {
-    return { success: false, error: 'Failed to update profile: ' + updateError.message }
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        updateError,
+        'Failed to update your profile. Please try again.',
+        'updateProfile'
+      ),
+    }
   }
 
   // Also sync metadata in auth.users for consistency
@@ -82,7 +90,14 @@ export async function updatePassword(formData: FormData) {
   })
 
   if (passwordError) {
-    return { success: false, error: 'Failed to update password: ' + passwordError.message }
+    return {
+      success: false,
+      error: getSafeAuthErrorMessage(
+        passwordError,
+        'Failed to update your password. Please try again.',
+        'updatePassword'
+      ),
+    }
   }
 
   return { success: true }

@@ -9,6 +9,8 @@ import AnimatedTableBody from '@/components/AnimatedTableBody'
 import Image from 'next/image'
 import { resolveStaticImage } from '@/lib/staticAssets'
 import { getCachedAuthSession } from '@/lib/authServer'
+import { formatSeatNumbers } from '@/lib/busSeatLayout'
+import { sanitizeFilterUuids } from '@/lib/inputValidation'
 
 export const dynamic = 'force-dynamic'
 
@@ -77,6 +79,7 @@ export default async function OperatorDashboard() {
         travel_date,
         occasion,
         seats_requested,
+        seat_numbers,
         updated_at,
         users!bookings_customer_id_fkey ( name, phone_number ),
         schedules (
@@ -97,14 +100,16 @@ export default async function OperatorDashboard() {
 
     // Construct the OR filter for schedule_id OR id in bvBookingIds
     // NOTE: PostgREST in.() with UUIDs requires each value to be double-quoted
-    if (scheduleIds.length > 0 && bvBookingIds.length > 0) {
-      const schedPart = `schedule_id.in.(${scheduleIds.map(id => `"${id}"`).join(',')})`
-      const bvPart = `id.in.(${bvBookingIds.map(id => `"${id}"`).join(',')})`
+    const safeScheduleIds = sanitizeFilterUuids(scheduleIds)
+    const safeBvBookingIds = sanitizeFilterUuids(bvBookingIds)
+    if (safeScheduleIds.length > 0 && safeBvBookingIds.length > 0) {
+      const schedPart = `schedule_id.in.(${safeScheduleIds.map(id => `"${id}"`).join(',')})`
+      const bvPart = `id.in.(${safeBvBookingIds.map(id => `"${id}"`).join(',')})`
       query = query.or(`${schedPart},${bvPart}`)
-    } else if (scheduleIds.length > 0) {
-      query = query.in('schedule_id', scheduleIds)
-    } else if (bvBookingIds.length > 0) {
-      query = query.in('id', bvBookingIds)
+    } else if (safeScheduleIds.length > 0) {
+      query = query.in('schedule_id', safeScheduleIds)
+    } else if (safeBvBookingIds.length > 0) {
+      query = query.in('id', safeBvBookingIds)
     }
 
     const { data: bookingsData, error } = await query
@@ -364,7 +369,18 @@ export default async function OperatorDashboard() {
                             </td>
                             <td className="px-0 md:px-6 py-3 md:py-4 text-sm text-[#191c1d] text-left md:text-center font-bold block w-full md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
                               <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Seats</div>
-                              {isWholeVehicle ? 'Whole Bus' : b.seats_requested}
+                              {isWholeVehicle ? (
+                                'Whole Bus'
+                              ) : (
+                                <div className="flex flex-col md:items-center gap-0.5">
+                                  <span>{b.seats_requested}</span>
+                                  {b.seat_numbers && b.seat_numbers.length > 0 && (
+                                    <span className="text-[11px] font-semibold text-[#004d40] bg-[#004d40]/10 px-2 py-0.5 rounded-md w-fit">
+                                      #{formatSeatNumbers(b.seat_numbers)}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </td>
                             <td className="px-0 md:px-6 pt-4 pb-2 md:py-4 block w-full md:table-cell">
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Database } from '@/types/database.types';
-import { createTicketBooking, createWholeVehicleBooking, searchSchedules, getTodaySchedules, TodayScheduleItem } from "./actions";
+import { createWholeVehicleBooking, searchSchedules, getTodaySchedules, TodayScheduleItem } from "./actions";
 import { createClient } from "@/utils/supabase/client";
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import BroadcastAlertBanner, { BroadcastNotificationItem } from "@/components/common/BroadcastAlertBanner";
@@ -12,6 +12,9 @@ import { DEFAULT_PLATFORM_SETTINGS, PlatformSettings } from "@/lib/platformSetti
 import { usePlatformSettings } from "@/hooks/usePlatformSettings";
 import { resolveStaticImage } from "@/lib/staticAssets";
 import { sortSchedulesByRealtime } from "@/lib/scheduleSorting";
+import SeatSelectionModal, { SeatModalSchedule } from "@/components/booking/SeatSelectionModal";
+import SearchableLocationSelect from "@/components/common/SearchableLocationSelect";
+import { formatSeatNumbers } from "@/lib/busSeatLayout";
 
 type Location = Database['public']['Tables']['locations']['Row'];
 type Vehicle = Database['public']['Tables']['vehicles']['Row'];
@@ -34,6 +37,7 @@ type BookingResult = {
   booking_reference?: string;
   operator_whatsapp?: string;
   vehicle_names?: string;
+  seat_numbers?: number[];
   message?: string;
 };
 
@@ -86,8 +90,8 @@ export default function HomeClient({
   const [selectedBuses, setSelectedBuses] = useState<string[]>([]);
   const [selectedOccasion, setSelectedOccasion] = useState<string>('');
 
-  const [ticketLoading, setTicketLoading] = useState(false);
   const [ticketResult, setTicketResult] = useState<BookingResult | null>(null);
+  const [seatModalSchedule, setSeatModalSchedule] = useState<SeatModalSchedule | null>(null);
 
   const [searchStep, setSearchStep] = useState<0 | 1>(0);
   
@@ -95,6 +99,7 @@ export default function HomeClient({
     id: string;
     departure_time: string;
     arrival_time: string;
+    total_seats: number;
     available_seats: number;
     base_fare: number | null;
     vehicles: { name: string; registration_number: string | null; is_ac?: boolean } | null;
@@ -118,6 +123,9 @@ export default function HomeClient({
   const todayDate = initialTodayDate || getTodayIstString();
 
   const [searchParams, setSearchParams] = useState({ seats: '1', travelDate: todayDate });
+  const [pickupId, setPickupId] = useState('');
+  const [destinationId, setDestinationId] = useState('');
+  const [locationError, setLocationError] = useState<{ pickup?: boolean; destination?: boolean; message?: string } | null>(null);
 
   const [busLoading, setBusLoading] = useState(false);
   const [busResult, setBusResult] = useState<BookingResult | null>(null);
@@ -244,15 +252,33 @@ export default function HomeClient({
   };
 
   const handleSearch = async (formData: FormData) => {
-    setSearchLoading(true);
-    setTicketResult(null);
-
-    const pickup = formData.get('pickup') as string;
-    const destination = formData.get('destination') as string;
+    const pickup = ((formData.get('pickup') as string) || pickupId).trim();
+    const destination = ((formData.get('destination') as string) || destinationId).trim();
     const travelDate = formData.get('travelDate') as string;
     const seatsStr = formData.get('seats') as string;
     const seats = parseInt(seatsStr || '1');
-    
+
+    if (!pickup || !destination) {
+      setLocationError({
+        pickup: !pickup,
+        destination: !destination,
+        message: 'Please select both a pickup location and a destination from the list.',
+      });
+      return;
+    }
+    if (pickup === destination) {
+      setLocationError({
+        pickup: true,
+        destination: true,
+        message: 'Pickup and destination must be different locations.',
+      });
+      return;
+    }
+
+    setLocationError(null);
+    setSearchLoading(true);
+    setTicketResult(null);
+
     setSearchParams({ seats: seatsStr || '1', travelDate });
 
     const result = await searchSchedules(pickup, destination, travelDate, seats);
@@ -266,16 +292,9 @@ export default function HomeClient({
     setSearchLoading(false);
   };
 
-  const handleTicketBooking = async (formData: FormData) => {
-    setTicketLoading(true);
-    setTicketResult(null);
-    try {
-      const result = await createTicketBooking(formData);
-      setTicketResult(result);
-    } catch {
-      setTicketResult({ success: false, error: 'An unexpected error occurred.' });
-    }
-    setTicketLoading(false);
+  const handleSeatBooked = (result: BookingResult) => {
+    setSeatModalSchedule(null);
+    setTicketResult(result);
   };
 
   const handleWholeVehicleBooking = async (formData: FormData) => {
@@ -701,9 +720,14 @@ export default function HomeClient({
               ) : ticketResult?.success ? (
                 <div className="p-6 bg-green-50 rounded-xl flex flex-col items-center text-center">
                   <h3 className="text-2xl font-bold text-green-800 mb-2">Booking Confirmed!</h3>
-                  <p className="text-green-700 mb-4">Reference: <strong>{ticketResult.booking_reference}</strong></p>
+                  <p className="text-green-700 mb-2">Reference: <strong>{ticketResult.booking_reference}</strong></p>
+                  {ticketResult.seat_numbers && ticketResult.seat_numbers.length > 0 && (
+                    <p className="text-sm font-bold text-[#004d40] bg-white border border-green-200 px-3 py-1 rounded-full mb-4">
+                      Seat{ticketResult.seat_numbers.length === 1 ? '' : 's'}: {formatSeatNumbers(ticketResult.seat_numbers)}
+                    </p>
+                  )}
                   <a
-                    href={`https://wa.me/${(ticketResult.operator_whatsapp || '').replace(/[^0-9]/g, '')}?text=Hello,%20I%20have%20booked%20a%20ticket%20on%20Pather%20Saathi.%20My%20booking%20reference%20is%20${ticketResult.booking_reference}.`}
+                    href={`https://wa.me/${(ticketResult.operator_whatsapp || '').replace(/[^0-9]/g, '')}?text=Hello,%20I%20have%20booked%20a%20ticket%20on%20Pather%20Saathi.%20My%20booking%20reference%20is%20${ticketResult.booking_reference}${ticketResult.seat_numbers?.length ? `%20(Seats:%20${encodeURIComponent(formatSeatNumbers(ticketResult.seat_numbers))})` : ''}.`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="button-gradient text-white px-6 py-3 rounded-xl font-bold shadow-md hover:opacity-90 transition"
@@ -724,31 +748,43 @@ export default function HomeClient({
               ) : searchStep === 0 ? (
                 <form action={handleSearch} className="space-y-6">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <label htmlFor="pickup" className="text-sm font-semibold text-[#3f4945] ml-1">Pickup Location</label>
-                      <div className="flex items-center gap-3 bg-white border border-[#bfc9c4] rounded-xl px-4 py-3 focus-within:ring-2 focus-within:ring-[#00affe] transition-all overflow-hidden">
-                        <span className="material-symbols-outlined text-[#006493]">location_on</span>
-                        <select id="pickup" name="pickup" required className="bg-transparent border-none p-0 focus:ring-0 text-base w-full text-[#00342b] font-semibold appearance-none outline-none">
-                          <option value="">Select Pickup</option>
-                          {locations.map(loc => (
-                            <option key={loc.id} value={loc.id}>{loc.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      <label htmlFor="destination" className="text-sm font-semibold text-[#3f4945] ml-1">Destination</label>
-                      <div className="flex items-center gap-3 bg-white border border-[#bfc9c4] rounded-xl px-4 py-3 focus-within:ring-2 focus-within:ring-[#00affe] transition-all overflow-hidden">
-                        <span className="material-symbols-outlined text-[#006493]">near_me</span>
-                        <select id="destination" name="destination" required className="bg-transparent border-none p-0 focus:ring-0 text-base w-full text-[#00342b] font-semibold appearance-none outline-none">
-                          <option value="">Select Destination</option>
-                          {locations.map(loc => (
-                            <option key={loc.id} value={loc.id}>{loc.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
+                    <SearchableLocationSelect
+                      id="pickup"
+                      name="pickup"
+                      label="Pickup Location"
+                      placeholder="Search pickup"
+                      icon="location_on"
+                      options={locations}
+                      value={pickupId}
+                      excludedId={destinationId}
+                      error={Boolean(locationError?.pickup)}
+                      onChange={(id) => {
+                        setPickupId(id)
+                        setLocationError(null)
+                      }}
+                    />
+                    <SearchableLocationSelect
+                      id="destination"
+                      name="destination"
+                      label="Destination"
+                      placeholder="Search destination"
+                      icon="near_me"
+                      options={locations}
+                      value={destinationId}
+                      excludedId={pickupId}
+                      error={Boolean(locationError?.destination)}
+                      onChange={(id) => {
+                        setDestinationId(id)
+                        setLocationError(null)
+                      }}
+                    />
                   </div>
+                  {locationError?.message && (
+                    <p role="alert" className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2 flex items-center gap-2 -mt-2">
+                      <span className="material-symbols-outlined text-[16px] shrink-0">error</span>
+                      <span>{locationError.message}</span>
+                    </p>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
@@ -826,18 +862,14 @@ export default function HomeClient({
                           
                           <div className="flex flex-col items-end gap-2">
                             <div className="text-xl font-bold text-[#00342b]">₹{(schedule.base_fare || 0) * parseInt(searchParams.seats || "1")}</div>
-                            <form action={handleTicketBooking}>
-                              <input type="hidden" name="scheduleId" value={schedule.id} />
-                              <input type="hidden" name="seats" value={searchParams.seats} />
-                              <input type="hidden" name="travelDate" value={searchParams.travelDate} />
-                              <button
-                                type="submit"
-                                disabled={ticketLoading}
-                                className="bg-[#00affe] text-white px-5 py-2 rounded-xl font-bold text-sm shadow-md hover:bg-[#009ae0] hover:-translate-y-0.5 transition-all disabled:opacity-50 flex items-center justify-center min-w-[120px]"
-                              >
-                                {ticketLoading ? <span className="animate-spin material-symbols-outlined text-[18px]">progress_activity</span> : 'Select & Book'}
-                              </button>
-                            </form>
+                            <button
+                              type="button"
+                              onClick={() => setSeatModalSchedule(schedule)}
+                              className="bg-[#00affe] text-white px-5 py-2 rounded-xl font-bold text-sm shadow-md hover:bg-[#009ae0] hover:-translate-y-0.5 transition-all flex items-center justify-center gap-1.5 min-w-[130px]"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">event_seat</span>
+                              Select Seats
+                            </button>
                           </div>
                         </div>
                       )
@@ -1126,6 +1158,16 @@ export default function HomeClient({
           </div>
         </div>
       </section>
+
+      {seatModalSchedule && (
+        <SeatSelectionModal
+          schedule={seatModalSchedule}
+          travelDate={searchParams.travelDate}
+          requestedSeatsHint={parseInt(searchParams.seats || '1', 10) || 1}
+          onClose={() => setSeatModalSchedule(null)}
+          onBooked={handleSeatBooked}
+        />
+      )}
     </main>
   );
 }

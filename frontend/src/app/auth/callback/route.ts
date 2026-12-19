@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/utils/supabase/server'
+import { getSafeAuthErrorMessage } from '@/lib/errorMessages'
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url)
@@ -17,8 +18,12 @@ export async function GET(request: Request) {
 
   // If Supabase returned an error in the query parameters
   if (error || errorDescription) {
-    const errorMsg = errorDescription || error || 'Authentication failed'
-    return NextResponse.redirect(`${baseUrl}/login?message=${encodeURIComponent(errorMsg)}`)
+    const safeMsg = getSafeAuthErrorMessage(
+      { message: errorDescription || error || '' },
+      'Authentication failed. Please try logging in again.',
+      'authCallback:queryError'
+    )
+    return NextResponse.redirect(`${baseUrl}/login?message=${encodeURIComponent(safeMsg)}`)
   }
 
   // Open Redirect Defense: ensure next is a relative URL path starting with a single '/'
@@ -41,8 +46,13 @@ export async function GET(request: Request) {
       return NextResponse.redirect(`${baseUrl}${next}`)
     }
 
+    const safeMsg = getSafeAuthErrorMessage(
+      exchangeError,
+      'Your sign-in link has expired or could not be verified. Please try again.',
+      'authCallback:exchangeError'
+    )
     return NextResponse.redirect(
-      `${baseUrl}/login?message=${encodeURIComponent(exchangeError.message)}`
+      `${baseUrl}/login?message=${encodeURIComponent(safeMsg)}`
     )
   }
 

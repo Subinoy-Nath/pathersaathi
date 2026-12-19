@@ -4,19 +4,28 @@ import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/utils/supabase/server'
 import { normalizeIndianPhoneNumber } from '@/utils/phone'
+import { getSafeAuthErrorMessage } from '@/lib/errorMessages'
+import { isValidEmail, sanitizePlainText } from '@/lib/inputValidation'
 
 export async function login(formData: FormData) {
-  const supabase = await createClient()
+  const email = ((formData.get('email') as string) || '').trim().toLowerCase()
+  const password = (formData.get('password') as string) || ''
 
-  const data = {
-    email: formData.get('email') as string,
-    password: formData.get('password') as string,
+  if (!isValidEmail(email) || !password || password.length > 128) {
+    redirect(`/login?message=${encodeURIComponent('Please enter a valid email and password.')}`)
   }
 
-  const { error } = await supabase.auth.signInWithPassword(data)
+  const supabase = await createClient()
+
+  const { error } = await supabase.auth.signInWithPassword({ email, password })
 
   if (error) {
-    redirect(`/login?message=${encodeURIComponent(error.message || 'Could not authenticate user')}`)
+    const safeMsg = getSafeAuthErrorMessage(
+      error,
+      'Could not sign in right now. Please check your credentials and try again.',
+      'login'
+    )
+    redirect(`/login?message=${encodeURIComponent(safeMsg)}`)
   }
 
   revalidatePath('/', 'layout')
@@ -26,10 +35,17 @@ export async function login(formData: FormData) {
 export async function signup(formData: FormData) {
   const supabase = await createClient()
 
-  const email = formData.get('email') as string
-  const password = formData.get('password') as string
-  const name = formData.get('name') as string
-  const phone_raw = formData.get('phone_number') as string
+  const email = ((formData.get('email') as string) || '').trim().toLowerCase()
+  const password = (formData.get('password') as string) || ''
+  const name = sanitizePlainText(formData.get('name'), 100)
+  const phone_raw = (formData.get('phone_number') as string) || ''
+
+  if (!isValidEmail(email)) {
+    redirect(`/login?mode=signup&message=${encodeURIComponent('Please enter a valid email address.')}`)
+  }
+  if (!password || password.length < 8 || password.length > 128) {
+    redirect(`/login?mode=signup&message=${encodeURIComponent('Password must be between 8 and 128 characters.')}`)
+  }
 
   // Phone Validation and Normalization
   const phoneResult = normalizeIndianPhoneNumber(phone_raw)
@@ -38,7 +54,7 @@ export async function signup(formData: FormData) {
   }
   const phone_number = phoneResult.normalized
 
-  if (!name || name.trim().length < 2) {
+  if (!name || name.length < 2) {
     redirect('/login?mode=signup&message=Name is required and must be at least 2 characters')
   }
 
@@ -56,7 +72,12 @@ export async function signup(formData: FormData) {
   const { data: authData, error } = await supabase.auth.signUp(data)
 
   if (error) {
-    redirect(`/login?mode=signup&message=${encodeURIComponent(error.message || 'Could not register user')}`)
+    const safeMsg = getSafeAuthErrorMessage(
+      error,
+      'Could not create your account right now. Please try again.',
+      'signup'
+    )
+    redirect(`/login?mode=signup&message=${encodeURIComponent(safeMsg)}`)
   }
 
   // If session is null after signup, email verification is required

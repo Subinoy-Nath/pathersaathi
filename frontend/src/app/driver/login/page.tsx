@@ -4,6 +4,7 @@ import React, { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/utils/supabase/client'
 import { Phone, Lock, LogIn, AlertCircle, ArrowRight, Shield } from 'lucide-react'
+import { getSafeAuthErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
 
 export default function DriverLoginPage() {
   const router = useRouter()
@@ -73,14 +74,23 @@ export default function DriverLoginPage() {
             return
           }
         }
-        throw new Error(authError.message || 'ভুল নম্বর বা পিন কোড / Invalid login credentials')
+        throw new Error(
+          getSafeAuthErrorMessage(
+            authError,
+            'ভুল নম্বর বা পিন কোড / Invalid login credentials',
+            'driverLogin'
+          )
+        )
       }
 
       if (data.user) {
         router.push('/driver')
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'লগইন ব্যর্থ হয়েছে / Login failed'
+      const msg =
+        err instanceof Error
+          ? sanitizeUserFacingMessage(err.message, 'লগইন ব্যর্থ হয়েছে / Login failed')
+          : 'লগইন ব্যর্থ হয়েছে / Login failed'
       setError(msg)
     } finally {
       setLoading(false)

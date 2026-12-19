@@ -5,6 +5,7 @@ import { createAdminClient } from '@/utils/supabase/admin'
 import { parseOptionalIndianPhone } from '@/utils/phone'
 import { revalidatePath, updateTag } from 'next/cache'
 import { validateDriverId, UUID_REGEX } from './driverValidation'
+import { getSafeAuthErrorMessage, getSafeErrorMessage } from '@/lib/errorMessages'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 // Validation constants
@@ -93,7 +94,7 @@ export async function upsertVehicle(formData: FormData) {
       .eq('id', vehicleId)
 
     if (updateError) {
-      return { success: false, error: 'Failed to update vehicle: ' + updateError.message }
+      return { success: false, error: getSafeErrorMessage(updateError, 'Failed to update vehicle. Please try again.', 'upsertVehicle:update') }
     }
   } else {
     // INSERT
@@ -102,7 +103,7 @@ export async function upsertVehicle(formData: FormData) {
       .insert(payload)
 
     if (insertError) {
-      return { success: false, error: 'Failed to add vehicle: ' + insertError.message }
+      return { success: false, error: getSafeErrorMessage(insertError, 'Failed to add vehicle. Please try again.', 'upsertVehicle:insert') }
     }
   }
 
@@ -179,7 +180,7 @@ export async function upsertRoute(formData: FormData) {
       .eq('id', routeId)
 
     if (updateError) {
-      return { success: false, error: 'Failed to update route: ' + updateError.message }
+      return { success: false, error: getSafeErrorMessage(updateError, 'Failed to update route. Please try again.', 'upsertRoute:update') }
     }
   } else {
     const { error: insertError } = await supabase
@@ -194,7 +195,7 @@ export async function upsertRoute(formData: FormData) {
       })
 
     if (insertError) {
-      return { success: false, error: 'Failed to create route: ' + insertError.message }
+      return { success: false, error: getSafeErrorMessage(insertError, 'Failed to create route. Please try again.', 'upsertRoute:insert') }
     }
   }
 
@@ -239,7 +240,7 @@ export async function upsertRouteStops(
     .eq('route_id', routeId)
 
   if (deleteError) {
-    return { success: false, error: 'Failed to clear existing stops: ' + deleteError.message }
+    return { success: false, error: getSafeErrorMessage(deleteError, 'Failed to clear existing stops. Please try again.', 'upsertRouteStops:delete') }
   }
 
   // Insert new stops if any
@@ -256,7 +257,7 @@ export async function upsertRouteStops(
       .insert(rows)
 
     if (insertError) {
-      return { success: false, error: 'Failed to save stops: ' + insertError.message }
+      return { success: false, error: getSafeErrorMessage(insertError, 'Failed to save stops. Please try again.', 'upsertRouteStops:insert') }
     }
   }
 
@@ -363,7 +364,7 @@ export async function upsertSchedule(
       .eq('id', schedule_id)
 
     if (updateError) {
-      return { success: false, error: 'Failed to update schedule: ' + updateError.message }
+      return { success: false, error: getSafeErrorMessage(updateError, 'Failed to update schedule. Please try again.', 'upsertSchedule:update') }
     }
 
     // If this schedule is part of a recurring series, propagate driver assignment
@@ -502,7 +503,7 @@ export async function upsertSchedule(
       .single()
 
     if (insertError) {
-      return { success: false, error: 'Failed to create daily schedule rule: ' + insertError.message }
+      return { success: false, error: getSafeErrorMessage(insertError, 'Failed to create daily schedule rule. Please try again.', 'upsertSchedule:template') }
     }
 
     // Trigger rolling schedule generator (propagates default_driver_id to schedules.driver_id)
@@ -577,7 +578,7 @@ export async function upsertSchedule(
     .single()
 
   if (schedInsertError) {
-    return { success: false, error: 'Failed to create schedule: ' + schedInsertError.message }
+    return { success: false, error: getSafeErrorMessage(schedInsertError, 'Failed to create schedule. Please try again.', 'upsertSchedule:insert') }
   }
 
   try {
@@ -660,7 +661,7 @@ export async function assignDriverToSchedule(
     .eq('id', scheduleId)
 
   if (updateError) {
-    return { success: false, error: 'Failed to assign driver: ' + updateError.message }
+    return { success: false, error: getSafeErrorMessage(updateError, 'Failed to assign driver. Please try again.', 'assignDriverToSchedule') }
   }
 
   // If this schedule is part of a recurring template series, also synchronize sibling upcoming
@@ -763,7 +764,7 @@ export async function assignDriverToTemplate(
     .eq('id', templateId)
 
   if (updateError) {
-    return { success: false, error: 'Failed to assign driver to template: ' + updateError.message }
+    return { success: false, error: getSafeErrorMessage(updateError, 'Failed to assign driver to template. Please try again.', 'assignDriverToTemplate') }
   }
 
   // 6. Propagate driver assignment to all future scheduled departures generated from this template
@@ -986,7 +987,7 @@ export async function createRecurringScheduleTemplate(
     if (insertError.code === '23505') {
       return { success: false, error: 'A recurring schedule template for this vehicle, route, and departure time already exists.' }
     }
-    return { success: false, error: 'Failed to create template: ' + insertError.message }
+    return { success: false, error: getSafeErrorMessage(insertError, 'Failed to create schedule template. Please try again.', 'createRecurringScheduleTemplate') }
   }
 
   // 6. Materialize rolling horizon departures (14 days ahead)
@@ -1008,6 +1009,9 @@ export async function createRecurringScheduleTemplate(
  * Toggles template pause/active status.
  */
 export async function toggleTemplateStatus(templateId: string, isPaused?: boolean, pauseReason?: string) {
+  if (!UUID_REGEX.test(templateId || '')) {
+    return { success: false, error: 'Invalid schedule template ID.' }
+  }
   const supabase = await createClient()
 
   const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -1039,7 +1043,7 @@ export async function toggleTemplateStatus(templateId: string, isPaused?: boolea
     .eq('id', templateId)
 
   if (updateError) {
-    return { success: false, error: 'Failed to update template: ' + updateError.message }
+    return { success: false, error: getSafeErrorMessage(updateError, 'Failed to update template status. Please try again.', 'toggleTemplateStatus') }
   }
 
   // If resuming, materialize schedules
@@ -1055,6 +1059,9 @@ export async function toggleTemplateStatus(templateId: string, isPaused?: boolea
  * Soft deletes a recurring schedule template.
  */
 export async function deleteRecurringScheduleTemplate(templateId: string) {
+  if (!UUID_REGEX.test(templateId || '')) {
+    return { success: false, error: 'Invalid schedule template ID.' }
+  }
   const supabase = await createClient()
 
   const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -1081,7 +1088,7 @@ export async function deleteRecurringScheduleTemplate(templateId: string) {
     .eq('id', templateId)
 
   if (updateError) {
-    return { success: false, error: 'Failed to delete template: ' + updateError.message }
+    return { success: false, error: getSafeErrorMessage(updateError, 'Failed to delete schedule template. Please try again.', 'deleteRecurringScheduleTemplate') }
   }
 
   revalidatePath('/operator/fleet')
@@ -1099,6 +1106,9 @@ export async function pauseScheduleRun(
   createBroadcast: boolean = false,
   customBroadcastMessage?: string
 ) {
+  if (!UUID_REGEX.test(scheduleId || '')) {
+    return { success: false, error: 'Invalid schedule ID.' }
+  }
   const supabase = await createClient()
 
   const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -1154,7 +1164,7 @@ export async function pauseScheduleRun(
     .eq('id', scheduleId)
 
   if (updateError) {
-    return { success: false, error: 'Failed to pause schedule: ' + updateError.message }
+    return { success: false, error: getSafeErrorMessage(updateError, 'Failed to pause schedule. Please try again.', 'pauseScheduleRun') }
   }
 
   // 3. Create broadcast notification if requested
@@ -1203,6 +1213,9 @@ export async function pauseScheduleRun(
  * Deactivates any associated broadcast notifications.
  */
 export async function resumeScheduleRun(scheduleId: string) {
+  if (!UUID_REGEX.test(scheduleId || '')) {
+    return { success: false, error: 'Invalid schedule ID.' }
+  }
   const supabase = await createClient()
 
   const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -1244,7 +1257,7 @@ export async function resumeScheduleRun(scheduleId: string) {
     .eq('id', scheduleId)
 
   if (updateError) {
-    return { success: false, error: 'Failed to resume schedule: ' + updateError.message }
+    return { success: false, error: getSafeErrorMessage(updateError, 'Failed to resume schedule. Please try again.', 'resumeScheduleRun') }
   }
 
   // 3. Deactivate related broadcasts
@@ -1280,7 +1293,7 @@ export async function triggerRollingSchedules() {
 
   const { data, error } = await supabase.rpc('generate_rolling_schedules', { p_days_ahead: 14 })
   if (error) {
-    return { success: false, error: error.message }
+    return { success: false, error: getSafeErrorMessage(error, 'Failed to generate upcoming schedules. Please try again.', 'triggerRollingSchedules') }
   }
 
   updateTag('schedules')
@@ -1292,6 +1305,9 @@ export async function triggerRollingSchedules() {
  * Deletes/clears a single schedule run.
  */
 export async function deleteScheduleRun(scheduleId: string) {
+  if (!UUID_REGEX.test(scheduleId || '')) {
+    return { success: false, error: 'Invalid schedule ID.' }
+  }
   const supabase = await createClient()
 
   const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -1327,7 +1343,7 @@ export async function deleteScheduleRun(scheduleId: string) {
     .eq('id', scheduleId)
 
   if (updateError) {
-    return { success: false, error: 'Failed to delete schedule: ' + (rpcError?.message || updateError.message) }
+    return { success: false, error: getSafeErrorMessage(rpcError || updateError, 'Failed to delete schedule. Please try again.', 'deleteScheduleRun') }
   }
 
   // Deactivate broadcast notifications attached to this schedule
@@ -1398,7 +1414,7 @@ export async function clearAllScheduledRuns() {
     .is('deleted_at', null)
 
   if (updateError) {
-    return { success: false, error: 'Failed to clear scheduled runs: ' + (rpcError?.message || updateError.message) }
+    return { success: false, error: getSafeErrorMessage(rpcError || updateError, 'Failed to clear scheduled runs. Please try again.', 'clearAllScheduledRuns') }
   }
 
   // Deactivate all associated broadcast alerts for operator
@@ -1480,7 +1496,7 @@ export async function assignDriverToVehicle(vehicleId: string, driverId: string 
     .eq('id', vehicleId)
 
   if (updateVehicleError) {
-    return { success: false, error: 'Failed to allot driver: ' + updateVehicleError.message }
+    return { success: false, error: getSafeErrorMessage(updateVehicleError, 'Failed to allot driver to this bus. Please try again.', 'assignDriverToVehicle') }
   }
 
   // Keep unassigned upcoming schedules for this vehicle aligned
@@ -1559,7 +1575,7 @@ export async function addDriverAccount(formData: FormData) {
     return {
       success: false,
       error:
-        'Admin key missing on server. Ask the user to sign up first, then promote them using their email or phone.',
+        'Direct driver account creation is temporarily unavailable. Ask the user to sign up first, then add them using their email or phone.',
     }
   }
 
@@ -1576,7 +1592,7 @@ export async function addDriverAccount(formData: FormData) {
   if (createError || !created.user) {
     return {
       success: false,
-      error: createError?.message || 'Could not create driver account.',
+      error: getSafeAuthErrorMessage(createError, 'Could not create driver account. Please try again.', 'addDriverAccount:createUser'),
     }
   }
 
@@ -1593,7 +1609,7 @@ export async function addDriverAccount(formData: FormData) {
   )
 
   if (upsertError) {
-    return { success: false, error: 'Driver auth created, but profile update failed: ' + upsertError.message }
+    return { success: false, error: getSafeErrorMessage(upsertError, 'Driver account created, but saving profile details failed. Please update it later.', 'addDriverAccount:upsertProfile') }
   }
 
   updateTag('user-role')

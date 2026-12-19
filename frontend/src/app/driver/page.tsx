@@ -6,6 +6,8 @@ import { createClient } from '@/utils/supabase/client'
 import { useDriverLocation } from '@/hooks/useDriverLocation'
 import { revalidateTrackingSchedules } from '@/app/actions'
 import { playTripStartCue } from '@/utils/audio'
+import { getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
+import { isValidUuid, sanitizeFilterUuids } from '@/lib/inputValidation'
 import {
   Bus,
   MapPin,
@@ -194,8 +196,9 @@ export default function DriverCockpitPage() {
           .limit(15)
 
         if (profile?.role === 'driver' || myVehicleIds.length > 0) {
-          if (myVehicleIds.length > 0) {
-            const vehicleFilter = myVehicleIds.map((id) => `"${id}"`).join(',')
+          const safeVehicleIds = sanitizeFilterUuids(myVehicleIds)
+          if (safeVehicleIds.length > 0 && isValidUuid(user.id)) {
+            const vehicleFilter = safeVehicleIds.map((id) => `"${id}"`).join(',')
             schedQuery = schedQuery.or(`driver_id.eq."${user.id}",vehicle_id.in.(${vehicleFilter})`)
           } else {
             schedQuery = schedQuery.eq('driver_id', user.id)
@@ -256,12 +259,13 @@ export default function DriverCockpitPage() {
           }
         }
       } catch (err: unknown) {
-        console.error('Failed to load trips:', err)
         if (isMounted) {
           setError(
-            err instanceof Error
-              ? err.message
-              : 'ট্রিপ তালিকা লোড করতে ব্যর্থ / Failed to load allotted trips'
+            getSafeErrorMessage(
+              err,
+              'ট্রিপ তালিকা লোড করতে ব্যর্থ / Failed to load allotted trips',
+              'driverCockpit:loadTrips'
+            )
           )
         }
       } finally {
@@ -292,13 +296,24 @@ export default function DriverCockpitPage() {
     })
 
     if (rpcError) {
-      throw new Error(rpcError.message || 'ট্রিপ শুরু করা যায়নি / Could not start trip')
+      throw new Error(
+        getSafeErrorMessage(
+          rpcError,
+          'ট্রিপ শুরু করা যায়নি / Could not start trip. Please try again.',
+          'driverCockpit:startTrip'
+        )
+      )
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const result = data as any
     if (result && result.success === false) {
-      throw new Error(result.error || 'ট্রিপ শুরু করার অনুমতি নেই / Authorization failed')
+      throw new Error(
+        sanitizeUserFacingMessage(
+          result.error,
+          'ট্রিপ শুরু করার অনুমতি নেই / Authorization failed'
+        )
+      )
     }
 
     setTrips((prev) =>
@@ -323,7 +338,11 @@ export default function DriverCockpitPage() {
       router.push(`/driver/trip/${scheduleId}`)
     } catch (err: unknown) {
       console.error('Error starting trip:', err)
-      setError(err instanceof Error ? err.message : 'ব্যর্থ হয়েছে / Operation failed')
+      setError(
+        err instanceof Error
+          ? sanitizeUserFacingMessage(err.message, 'ব্যর্থ হয়েছে / Operation failed')
+          : 'ব্যর্থ হয়েছে / Operation failed'
+      )
       setStarting(false)
     }
   }
@@ -345,7 +364,11 @@ export default function DriverCockpitPage() {
       playTripStartCue()
       setGpsReady(true)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Could not start GPS sharing')
+      setError(
+        err instanceof Error
+          ? sanitizeUserFacingMessage(err.message, 'Could not start GPS sharing')
+          : 'Could not start GPS sharing'
+      )
     } finally {
       setTogglingShare(false)
     }

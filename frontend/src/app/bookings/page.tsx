@@ -4,6 +4,7 @@ import Link from 'next/link'
 import CustomerCancelButton from '@/components/CustomerCancelButton'
 import LiveBookingsRefresher from '@/components/LiveBookingsRefresher'
 import { getCachedAuthSession } from '@/lib/authServer'
+import { formatSeatNumbers } from '@/lib/busSeatLayout'
 
 export const dynamic = 'force-dynamic'
 
@@ -26,6 +27,7 @@ export default async function BookingsPage() {
       travel_date,
       occasion,
       seats_requested,
+      seat_numbers,
       operator_notes,
       schedules (
         id,
@@ -191,7 +193,14 @@ export default async function BookingsPage() {
                           </div>
                           <div>
                             <div className="text-sm text-gray-500 mb-1">Seats Reserved</div>
-                            <div className="font-semibold text-gray-900">{booking.seats_requested}</div>
+                            <div className="font-semibold text-gray-900">
+                              {booking.seats_requested}
+                              {booking.seat_numbers && booking.seat_numbers.length > 0 && (
+                                <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-md bg-[#004d40]/10 text-[#004d40] text-xs font-bold">
+                                  Seat{booking.seat_numbers.length === 1 ? '' : 's'}: {formatSeatNumbers(booking.seat_numbers)}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </>
                       )}

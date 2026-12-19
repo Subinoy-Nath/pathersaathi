@@ -184,7 +184,8 @@ export async function fetchTodaySchedulesFresh(
     .order('departure_time', { ascending: true })
 
   if (error) {
-    return { data: [], error: error.message }
+    console.error('[fetchTodaySchedulesFresh]', error)
+    return { data: [], error: 'Unable to load today’s schedules right now.' }
   }
 
   return { data: data || [], error: null }

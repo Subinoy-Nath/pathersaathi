@@ -7,6 +7,9 @@ import { getPlatformSettings } from '@/lib/platformSettings'
 import { getCachedAuthSession } from '@/lib/authServer'
 import { getCachedTodaySchedulesRaw, fetchTodaySchedulesFresh } from '@/lib/cachedPublicData'
 import { sortSchedulesByRealtime } from '@/lib/scheduleSorting'
+import { validateSelectedSeatNumbers } from '@/lib/busSeatLayout'
+import { getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
+import { isValidIntInRange, isValidIsoDate, isValidUuid, sanitizePlainText } from '@/lib/inputValidation'
 
 async function ensureBookingChannelAvailable(channel: 'ticket' | 'whole_bus'): Promise<string | null> {
   const settings = await getPlatformSettings()
@@ -51,8 +54,17 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
 
   const supabase = await createClient()
 
-  if (!pickupId || !destinationId || !travelDate || seats < 1) {
+  if (!pickupId || !destinationId || !travelDate || !isValidIntInRange(seats, 1, 20)) {
     return { success: false, error: 'Please fill in all required fields.' }
+  }
+  if (!isValidUuid(pickupId) || !isValidUuid(destinationId)) {
+    return { success: false, error: 'Invalid pickup or destination selected.' }
+  }
+  if (pickupId === destinationId) {
+    return { success: false, error: 'Pickup and destination must be different locations.' }
+  }
+  if (!isValidIsoDate(travelDate)) {
+    return { success: false, error: 'Invalid travel date.' }
   }
 
   // Find Valid Routes (including intermediate stops)
@@ -114,10 +126,11 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
       id, 
       departure_time, 
       arrival_time, 
+      total_seats,
       available_seats, 
       base_fare,
       status,
-      vehicles(name, registration_number, features)
+      vehicles(name, registration_number, features, capacity_seats)
     `)
     .in('route_id', validRouteIds)
     .eq('status', 'scheduled')
@@ -197,6 +210,7 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     
     return {
       ...schedule,
+      total_seats: schedule.total_seats || schedule.vehicles?.capacity_seats || 30,
       vehicles: schedule.vehicles ? { ...schedule.vehicles, is_ac: isAc } : null,
       base_fare
     };
@@ -205,6 +219,58 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
   const orderedSchedules = sortSchedulesByRealtime(formattedSchedules, Date.now())
 
   return { success: true, schedules: orderedSchedules }
+}
+
+export async function getScheduleSeatMap(scheduleId: string): Promise<{
+  success: boolean
+  totalSeats?: number
+  availableSeats?: number
+  occupiedSeats?: number[]
+  warning?: string
+  error?: string
+}> {
+  if (!isValidUuid(scheduleId)) {
+    return { success: false, error: 'Invalid schedule ID.' }
+  }
+
+  const supabase = await createClient()
+  const { data: schedule, error: scheduleError } = await supabase
+    .from('schedules')
+    .select('id, total_seats, available_seats, status, vehicles(capacity_seats)')
+    .eq('id', scheduleId)
+    .is('deleted_at', null)
+    .single()
+
+  if (scheduleError || !schedule) {
+    return { success: false, error: 'Schedule not found.' }
+  }
+
+  const vehicleInfo = schedule.vehicles as { capacity_seats?: number } | null
+  const totalSeats = schedule.total_seats || vehicleInfo?.capacity_seats || 30
+
+  const { data: occupiedData, error: occupiedError } = await supabase.rpc(
+    'get_occupied_seats',
+    { p_schedule_id: scheduleId }
+  )
+
+  if (occupiedError) {
+    console.error('[getScheduleSeatMap] get_occupied_seats failed:', occupiedError)
+    return {
+      success: true,
+      totalSeats,
+      availableSeats: schedule.available_seats,
+      occupiedSeats: [],
+      warning:
+        'Live seat availability could not be synced right now. Please refresh or try again shortly.',
+    }
+  }
+
+  return {
+    success: true,
+    totalSeats,
+    availableSeats: schedule.available_seats,
+    occupiedSeats: Array.isArray(occupiedData) ? occupiedData : [],
+  }
 }
 
 export async function createTicketBooking(formData: FormData) {
@@ -230,21 +296,23 @@ export async function createTicketBooking(formData: FormData) {
   // 3. Extract and validate inputs
   const scheduleId = formData.get('scheduleId') as string
   const seatsStr = formData.get('seats') as string
+  const seatNumbersRaw = formData.get('seatNumbers') as string | null
   const travelDate = formData.get('travelDate') as string
 
-  if (!scheduleId || !seatsStr || !travelDate) {
+  if (!scheduleId || !travelDate) {
     return { success: false, error: 'Missing booking details. Please try again.' }
   }
-
-  const seats = parseInt(seatsStr)
-  if (isNaN(seats) || seats < 1 || seats > 20) {
-    return { success: false, error: 'Invalid number of seats (1-20 allowed).' }
+  if (!isValidUuid(scheduleId)) {
+    return { success: false, error: 'Invalid schedule selected.' }
+  }
+  if (!isValidIsoDate(travelDate)) {
+    return { success: false, error: 'Invalid travel date.' }
   }
 
   // 4. Verify schedule is valid and available
   const { data: schedule, error: scheduleError } = await supabase
     .from('schedules')
-    .select('id, available_seats, vehicles(owner_id, users(whatsapp_number))')
+    .select('id, total_seats, available_seats, vehicles(owner_id, users(whatsapp_number))')
     .eq('id', scheduleId)
     .eq('status', 'scheduled')
     .is('deleted_at', null)
@@ -254,11 +322,92 @@ export async function createTicketBooking(formData: FormData) {
     return { success: false, error: 'Schedule not found or no longer available.' }
   }
 
+  const bookingReference = generateBookingReference()
+  const vehicleData = schedule.vehicles as { users?: { whatsapp_number?: string } | null } | null | undefined
+  const operatorData = vehicleData?.users
+  const whatsapp = operatorData?.whatsapp_number || '+916002089037'
+
+  // 5A. Specific integer seat booking (atomic, race-condition-proof)
+  if (seatNumbersRaw) {
+    let parsedSeatNumbers: unknown
+    try {
+      parsedSeatNumbers = JSON.parse(seatNumbersRaw)
+    } catch {
+      return { success: false, error: 'Invalid seat selection payload.' }
+    }
+
+    const validation = validateSelectedSeatNumbers(parsedSeatNumbers, schedule.total_seats)
+    if (!validation.valid) {
+      return { success: false, error: validation.error || 'Invalid seat numbers selected.' }
+    }
+
+    const { data: rpcData, error: rpcError } = await supabase.rpc('book_specific_seats', {
+      p_schedule_id: schedule.id,
+      p_travel_date: travelDate,
+      p_seat_numbers: validation.seats,
+      p_booking_reference: bookingReference,
+    })
+
+    if (rpcError) {
+      return {
+        success: false,
+        error: getSafeErrorMessage(
+          rpcError,
+          'Could not reserve your selected seats. Please try again.',
+          'createTicketBooking:book_specific_seats'
+        ),
+      }
+    }
+
+    const result = rpcData as {
+      success?: boolean
+      error?: string
+      taken_seats?: number[]
+      booking_reference?: string
+      seat_numbers?: number[]
+    } | null
+
+    if (!result?.success) {
+      if (result?.error === 'SEAT_TAKEN') {
+        return {
+          success: false,
+          error: 'SEAT_TAKEN',
+          taken_seats: result.taken_seats || [],
+        }
+      }
+      return {
+        success: false,
+        error: sanitizeUserFacingMessage(result?.error, 'Could not complete booking. Please try again.'),
+      }
+    }
+
+    revalidatePath('/')
+    revalidatePath('/bookings')
+    revalidatePath('/operator')
+
+    return {
+      success: true,
+      booking_reference: result.booking_reference || bookingReference,
+      operator_whatsapp: whatsapp,
+      seat_numbers: result.seat_numbers || validation.seats,
+      message: 'Booking successful!',
+    }
+  }
+
+  // 5B. Legacy count-only fallback
+  if (!seatsStr) {
+    return { success: false, error: 'Missing seat selection. Please try again.' }
+  }
+
+  const seats = parseInt(seatsStr)
+  if (isNaN(seats) || seats < 1 || seats > 20) {
+    return { success: false, error: 'Invalid number of seats (1-20 allowed).' }
+  }
+
   if (schedule.available_seats < seats) {
     return { success: false, error: 'Not enough seats available.' }
   }
 
-  // 5. Atomic seat allocation
   const { data: seatResult, error: seatError } = await supabase
     .rpc('book_seats', {
       p_schedule_id: schedule.id,
@@ -269,18 +418,13 @@ export async function createTicketBooking(formData: FormData) {
     return { success: false, error: 'Seats were taken by another user. Please try again.' }
   }
 
-  const selectedSchedule = schedule
-
-  // 7. Create booking (seats are already atomically reserved)
-  const bookingReference = generateBookingReference()
-
   const { error: bookingError } = await supabase
     .from('bookings')
     .insert({
       booking_reference: bookingReference,
       customer_id: user.id,
       booking_type: 'ticket',
-      schedule_id: selectedSchedule.id,
+      schedule_id: schedule.id,
       travel_date: travelDate,
       seats_requested: seats,
       status: 'pending'
@@ -289,20 +433,23 @@ export async function createTicketBooking(formData: FormData) {
     .single()
 
   if (bookingError) {
-    // Booking insert failed — restore the seats we just reserved
     await supabase.rpc('restore_seats', {
-      p_schedule_id: selectedSchedule.id,
+      p_schedule_id: schedule.id,
       p_seats_to_restore: seats
     })
-    return { success: false, error: 'Failed to create booking: ' + bookingError.message }
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        bookingError,
+        'Failed to create booking. Please try again.',
+        'createTicketBooking:insert'
+      ),
+    }
   }
 
   revalidatePath('/')
-
-  // Extract operator whatsapp number
-  const vehicleData = selectedSchedule.vehicles as { users?: { whatsapp_number?: string } | null } | null | undefined
-  const operatorData = vehicleData?.users
-  const whatsapp = operatorData?.whatsapp_number || '+916002089037'
+  revalidatePath('/bookings')
+  revalidatePath('/operator')
 
   return { 
     success: true, 
@@ -337,11 +484,14 @@ export async function createWholeVehicleBooking(formData: FormData) {
 
     // 3. Extract and validate inputs
     const vehicleIdsRaw = formData.get('vehicleIds') as string
-    const travelDate = formData.get('travelDate') as string
-    const occasion = formData.get('occasion') as string
+    const travelDate = (formData.get('travelDate') as string)?.trim()
+    const occasion = sanitizePlainText(formData.get('occasion'), 120)
 
     if (!vehicleIdsRaw || !travelDate || !occasion) {
       return { success: false, error: 'Please select at least one bus, a travel date, and an occasion.' }
+    }
+    if (!isValidIsoDate(travelDate)) {
+      return { success: false, error: 'Invalid travel date provided.' }
     }
 
     let vehicleIds: string[]
@@ -356,8 +506,7 @@ export async function createWholeVehicleBooking(formData: FormData) {
     }
 
     // Validate UUID format
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-    if (!vehicleIds.every(id => uuidRegex.test(id))) {
+    if (!vehicleIds.every(isValidUuid)) {
       return { success: false, error: 'Invalid vehicle selection.' }
     }
 
@@ -419,8 +568,14 @@ export async function createWholeVehicleBooking(formData: FormData) {
       message: 'Whole vehicle booking submitted!'
     }
   } catch (err: unknown) {
-    console.error('CRITICAL ERROR inside createWholeVehicleBooking:', err);
-    return { success: false, error: 'SERVER ERROR: ' + (err instanceof Error ? err.message : String(err)) };
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        err,
+        'Something went wrong while submitting your booking. Please try again.',
+        'createWholeVehicleBooking'
+      ),
+    }
   }
 }
 

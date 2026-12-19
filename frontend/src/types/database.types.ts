@@ -126,6 +126,51 @@ export type Database = {
           },
         ]
       }
+      booking_seats: {
+        Row: {
+          booking_id: string
+          created_at: string
+          id: string
+          released_at: string | null
+          schedule_id: string
+          seat_number: number
+          status: string
+        }
+        Insert: {
+          booking_id: string
+          created_at?: string
+          id?: string
+          released_at?: string | null
+          schedule_id: string
+          seat_number: number
+          status?: string
+        }
+        Update: {
+          booking_id?: string
+          created_at?: string
+          id?: string
+          released_at?: string | null
+          schedule_id?: string
+          seat_number?: number
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "booking_seats_booking_id_fkey"
+            columns: ["booking_id"]
+            isOneToOne: false
+            referencedRelation: "bookings"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "booking_seats_schedule_id_fkey"
+            columns: ["schedule_id"]
+            isOneToOne: false
+            referencedRelation: "schedules"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       bookings: {
         Row: {
           booking_reference: string
@@ -137,6 +182,7 @@ export type Database = {
           occasion: string | null
           operator_notes: string | null
           schedule_id: string | null
+          seat_numbers: number[] | null
           seats_requested: number | null
           status: string
           total_price: number | null
@@ -153,6 +199,7 @@ export type Database = {
           occasion?: string | null
           operator_notes?: string | null
           schedule_id?: string | null
+          seat_numbers?: number[] | null
           seats_requested?: number | null
           status?: string
           total_price?: number | null
@@ -169,6 +216,7 @@ export type Database = {
           occasion?: string | null
           operator_notes?: string | null
           schedule_id?: string | null
+          seat_numbers?: number[] | null
           seats_requested?: number | null
           status?: string
           total_price?: number | null
@@ -882,6 +930,19 @@ export type Database = {
       book_seats: {
         Args: { p_schedule_id: string; p_seats_requested: number }
         Returns: boolean
+      }
+      book_specific_seats: {
+        Args: {
+          p_booking_reference: string
+          p_schedule_id: string
+          p_seat_numbers: number[]
+          p_travel_date: string
+        }
+        Returns: Json
+      }
+      get_occupied_seats: {
+        Args: { p_schedule_id: string }
+        Returns: number[]
       }
       book_whole_vehicle_atomic: {
         Args: {

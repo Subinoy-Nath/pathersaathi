@@ -4,6 +4,8 @@ import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/utils/supabase/server'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { normalizeIndianPhoneNumber, parseOptionalIndianPhone } from '@/utils/phone'
+import { getSafeAuthErrorMessage, getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
+import { isValidEmail, isValidUuid, sanitizePlainText } from '@/lib/inputValidation'
 import { HeaderNoticeVariant } from '@/lib/platformSettings'
 import { revalidatePath, updateTag } from 'next/cache'
 import { Database } from '@/types/database.types'
@@ -49,11 +51,11 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
     return { success: false, error: error || 'Unauthorized' }
   }
 
-  const mode = (formData.get('mode') as string) || 'create'
-  const name = (formData.get('name') as string)?.trim() || ''
-  const email = (formData.get('email') as string)?.trim().toLowerCase() || ''
-  const identifier = (formData.get('identifier') as string)?.trim() || ''
-  const businessName = (formData.get('business_name') as string)?.trim() || ''
+  const mode = formData.get('mode') === 'promote' ? 'promote' : 'create'
+  const name = sanitizePlainText(formData.get('name'), 100)
+  const email = ((formData.get('email') as string) || '').trim().toLowerCase()
+  const identifier = sanitizePlainText(formData.get('identifier'), 254)
+  const businessName = sanitizePlainText(formData.get('business_name'), 120)
   const password = (formData.get('password') as string) || ''
   const phoneParsed = parseOptionalIndianPhone(formData.get('phone_number') as string)
   if (phoneParsed.error) {
@@ -94,12 +96,18 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
     )
 
     if (rpcError) {
-      return { success: false, error: rpcError.message || 'Failed to promote user.' }
+      return {
+        success: false,
+        error: getSafeErrorMessage(rpcError, 'Failed to promote user to operator. Please try again.', 'addOperator:promote'),
+      }
     }
 
     const parsed = rpcData as { success?: boolean; error?: string } | null
     if (!parsed?.success) {
-      return { success: false, error: parsed?.error || 'Failed to promote user to operator.' }
+      return {
+        success: false,
+        error: sanitizeUserFacingMessage(parsed?.error, 'Failed to promote user to operator.'),
+      }
     }
 
     updateTag('user-role')
@@ -111,11 +119,11 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
   if (!name || name.length < 2) {
     return { success: false, error: 'Operator name must be at least 2 characters.' }
   }
-  if (!email || !email.includes('@')) {
+  if (!isValidEmail(email)) {
     return { success: false, error: 'A valid email address is required.' }
   }
-  if (!password || password.length < 8) {
-    return { success: false, error: 'Initial password must be at least 8 characters.' }
+  if (!password || password.length < 8 || password.length > 128) {
+    return { success: false, error: 'Initial password must be between 8 and 128 characters.' }
   }
 
   const businessDetails = businessName ? { business_name: businessName } : null
@@ -135,7 +143,7 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
     if (createError || !created.user) {
       return {
         success: false,
-        error: createError?.message || 'Failed to create operator auth account.',
+        error: getSafeAuthErrorMessage(createError, 'Failed to create operator account. Please try again.', 'addOperator:createUser'),
       }
     }
 
@@ -156,7 +164,7 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
     if (upsertError) {
       return {
         success: false,
-        error: 'Auth user created, but updating operator profile failed: ' + upsertError.message,
+        error: getSafeErrorMessage(upsertError, 'Operator account created, but updating profile details failed. Please try again.', 'addOperator:upsertProfile'),
       }
     }
 
@@ -171,7 +179,7 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   if (!supabaseUrl || !anonKey) {
-    return { success: false, error: 'Supabase configuration is missing.' }
+    return { success: false, error: 'Server configuration is incomplete. Please contact support.' }
   }
 
   const ephemeralClient = createSupabaseClient<Database>(supabaseUrl, anonKey, {
@@ -195,9 +203,11 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
   if (signUpError || !signUpData.user) {
     return {
       success: false,
-      error:
-        signUpError?.message ||
-        'Could not create operator account. Configure SUPABASE_SERVICE_ROLE_KEY for direct admin creation.',
+      error: getSafeAuthErrorMessage(
+        signUpError,
+        'Could not create operator account right now. Please try again.',
+        'addOperator:fallbackSignUp'
+      ),
     }
   }
 
@@ -209,12 +219,18 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
   })
 
   if (rpcError) {
-    return { success: false, error: rpcError.message || 'Created user but failed to assign operator role.' }
+    return {
+      success: false,
+      error: getSafeErrorMessage(rpcError, 'Account created, but assigning the operator role failed. Please try again.', 'addOperator:fallbackPromote'),
+    }
   }
 
   const parsed = rpcData as { success?: boolean; error?: string } | null
   if (!parsed?.success) {
-    return { success: false, error: parsed?.error || 'Created user but could not promote to operator.' }
+    return {
+      success: false,
+      error: sanitizeUserFacingMessage(parsed?.error, 'Account created, but could not assign the operator role.'),
+    }
   }
 
   updateTag('user-role')
@@ -234,6 +250,14 @@ export async function updateOperatorStatus(
   operatorId: string,
   status: 'verified' | 'suspended' | 'unverified'
 ): Promise<ActionResult> {
+  if (!isValidUuid(operatorId)) {
+    return { success: false, error: 'Invalid operator ID.' }
+  }
+  const allowedStatuses = ['verified', 'suspended', 'unverified']
+  if (!allowedStatuses.includes(status)) {
+    return { success: false, error: 'Invalid verification status.' }
+  }
+
   const { supabase, user, error } = await requireServerUser()
   if (!user || error) {
     return { success: false, error: error || 'Unauthorized' }
@@ -245,12 +269,18 @@ export async function updateOperatorStatus(
   })
 
   if (rpcError) {
-    return { success: false, error: rpcError.message || 'Failed to update operator status.' }
+    return {
+      success: false,
+      error: getSafeErrorMessage(rpcError, 'Failed to update operator status. Please try again.', 'updateOperatorStatus'),
+    }
   }
 
   const parsed = rpcData as { success?: boolean; error?: string } | null
   if (!parsed?.success) {
-    return { success: false, error: parsed?.error || 'Failed to update operator status.' }
+    return {
+      success: false,
+      error: sanitizeUserFacingMessage(parsed?.error, 'Failed to update operator status.'),
+    }
   }
 
   revalidatePath('/server')
@@ -267,11 +297,11 @@ export async function updateOperatorDetails(formData: FormData): Promise<ActionR
   }
 
   const operatorId = (formData.get('operator_id') as string)?.trim()
-  const name = (formData.get('name') as string)?.trim()
-  const businessName = (formData.get('business_name') as string)?.trim() || ''
+  const name = sanitizePlainText(formData.get('name'), 100)
+  const businessName = sanitizePlainText(formData.get('business_name'), 120)
 
-  if (!operatorId || !name || name.length < 2) {
-    return { success: false, error: 'Operator ID and valid name are required.' }
+  if (!isValidUuid(operatorId) || !name || name.length < 2) {
+    return { success: false, error: 'Valid operator ID and name are required.' }
   }
 
   const phoneParsed = parseOptionalIndianPhone(formData.get('phone_number') as string)
@@ -296,12 +326,18 @@ export async function updateOperatorDetails(formData: FormData): Promise<ActionR
   })
 
   if (rpcError) {
-    return { success: false, error: rpcError.message || 'Failed to update operator details.' }
+    return {
+      success: false,
+      error: getSafeErrorMessage(rpcError, 'Failed to update operator details. Please try again.', 'updateOperatorDetails'),
+    }
   }
 
   const parsed = rpcData as { success?: boolean; error?: string } | null
   if (!parsed?.success) {
-    return { success: false, error: parsed?.error || 'Failed to update operator details.' }
+    return {
+      success: false,
+      error: sanitizeUserFacingMessage(parsed?.error, 'Failed to update operator details.'),
+    }
   }
 
   revalidatePath('/server')
@@ -333,16 +369,16 @@ export async function updatePlatformControls(
   }
 
   const ticketMsg =
-    input.ticket_booking_unavailable_message?.trim() ||
+    sanitizePlainText(input.ticket_booking_unavailable_message, 300) ||
     'Ticket booking is temporarily unavailable. Please check back shortly.'
   const wholeBusMsg =
-    input.whole_bus_booking_unavailable_message?.trim() ||
+    sanitizePlainText(input.whole_bus_booking_unavailable_message, 300) ||
     'Whole bus booking is temporarily unavailable. Please check back shortly.'
-  const maintTitle = input.maintenance_title?.trim() || 'Server Under Maintenance'
+  const maintTitle = sanitizePlainText(input.maintenance_title, 100) || 'Server Under Maintenance'
   const maintMsg =
-    input.maintenance_message?.trim() ||
+    sanitizePlainText(input.maintenance_message, 500) ||
     'We are currently performing scheduled maintenance to improve your experience. Please check back shortly.'
-  const noticeMsg = input.header_notice_message?.trim() || ''
+  const noticeMsg = sanitizePlainText(input.header_notice_message, 200)
 
   if (input.header_notice_enabled && noticeMsg.length === 0) {
     return {
@@ -378,7 +414,7 @@ export async function updatePlatformControls(
   if (upsertError) {
     return {
       success: false,
-      error: upsertError.message || 'Failed to update platform controls.',
+      error: getSafeErrorMessage(upsertError, 'Failed to update platform controls. Please try again.', 'updatePlatformControls'),
     }
   }
 

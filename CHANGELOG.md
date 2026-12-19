@@ -5,6 +5,79 @@
 
 ---
 
+# December 19, 2026 — Interactive Bus Seat Selection, Safe Error Handling, Input Validation & Searchable Locations
+
+**Date**: December 19, 2026 (2026-12-19)  
+**Author**: Subinoy Nath  
+**Milestone**: Integer-Numbered Seat Map, Double-Booking Locks, Global Error Sanitization & Searchable Route Inputs  
+**Files Modified**:
+- `supabase/migrations/20261219000001_schedule_seat_bookings.sql` (new, applied to remote Supabase)
+- `frontend/src/types/database.types.ts`
+- `frontend/src/lib/busSeatLayout.ts` (new)
+- `frontend/src/lib/errorMessages.ts` (new)
+- `frontend/src/lib/inputValidation.ts` (new)
+- `frontend/src/components/booking/BusSeatMap.tsx` (new)
+- `frontend/src/components/booking/SeatSelectionModal.tsx` (new)
+- `frontend/src/components/common/SearchableLocationSelect.tsx` (new)
+- `frontend/src/app/actions.ts`
+- `frontend/src/app/HomeClient.tsx`
+- `frontend/src/app/bookings/actions.ts`
+- `frontend/src/app/bookings/page.tsx`
+- `frontend/src/app/operator/actions.ts`
+- `frontend/src/app/operator/page.tsx`
+- `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/app/server/actions.ts`
+- `frontend/src/app/profile/actions.ts`
+- `frontend/src/app/auth/actions.ts`
+- `frontend/src/app/auth/callback/route.ts`
+- `frontend/src/app/login/actions.ts`
+- `frontend/src/app/login/page.tsx`
+- `frontend/src/app/driver/page.tsx`
+- `frontend/src/app/driver/login/page.tsx`
+- `frontend/src/lib/cachedPublicData.ts`
+- `frontend/src/tests/busSeatLayout.test.ts` (new)
+- `frontend/src/tests/errorMessages.test.ts` (new)
+- `frontend/src/tests/inputValidation.test.ts` (new)
+- `frontend/package.json`
+
+## Overview
+Delivered an end-to-end interactive bus seat selection flow backed by PostgreSQL partial-unique locking to prevent double bookings, replaced raw SQL/Supabase error leaks across the entire website with safe user-facing messages, hardened server actions and PostgREST filters against malformed/injection inputs, and upgraded pickup/destination fields to searchable comboboxes.
+
+## 1. Interactive Bus Seat Selection & Double-Booking Protection
+- **Database Migration** (`supabase/migrations/20261219000001_schedule_seat_bookings.sql`, applied live):
+  - Created `public.booking_seats` with partial unique index `idx_booking_seats_unique_active` on `(schedule_id, seat_number) WHERE status = 'active'`.
+  - Added nullable `bookings.seat_numbers INTEGER[]` for backward-compatible seat display in `/bookings` and `/operator`.
+  - Added privacy-safe `get_occupied_seats(p_schedule_id)` RPC returning only taken integer seat numbers (zero passenger PII).
+  - Added atomic `book_specific_seats(...)` RPC using `auth.uid()`, row-level locking (`FOR UPDATE`), bounds checks against `total_seats`, and clean `SEAT_TAKEN` rollback responses.
+  - Updated `update_booking_status_atomic`, `cancel_booking_atomic` (with `auth.uid()` anti-spoofing check), and `expire_stale_bookings` to release seat locks automatically on reject, cancel, or 24h expiry.
+- **Seat Layout Engine** (`frontend/src/lib/busSeatLayout.ts`):
+  - Generates deterministic integer-only numbering (`1..totalSeats`, driver excluded) with 5 seats in the last row, `2×2` main rows, and remainder seats (`1–3` for 30/32/38/40-seat buses) placed in Row 1 behind the door/driver.
+- **Seat Map & Selection Modal** (`BusSeatMap.tsx`, `SeatSelectionModal.tsx`):
+  - Renders bus front windshield, door badge, unnumbered driver icon, central aisle, 5-seat rear bench, legend, and darkened disabled sold seats (`cursor-not-allowed`, `line-through`).
+  - Caps selection strictly to the passenger count chosen in the search and pops a warning toast + inline alert (*"Already selected!"*) when the user tries to pick more seats.
+  - Removed the manual Sync/instruction banner while keeping Realtime `schedules` updates and 8s visibility-aware background polling active.
+  - Wired into `HomeClient.tsx`, `actions.ts`, `bookings/page.tsx`, and `operator/page.tsx` to reserve and display integer seat numbers end-to-end.
+
+## 2. Global Safe Error Handling (No SQL / Internal Leaks)
+- Added `frontend/src/lib/errorMessages.ts` (`getSafeErrorMessage`, `getSafeAuthErrorMessage`, `sanitizeUserFacingMessage`, `isSensitiveErrorText`) to log raw errors internally while showing only friendly messages to users.
+- Replaced raw Postgres/PostgREST/Auth/env messages across bookings, homepage, profile, operator, fleet, server console, auth/callback, login (including `?message=` query params), and driver flows.
+
+## 3. Input Validation & SQL / Filter-Injection Hardening
+- Added `frontend/src/lib/inputValidation.ts` (`isValidUuid`, `isValidIsoDate`, `isValidEmail`, `isValidIntInRange`, `sanitizeFilterUuids`, `sanitizePlainText`).
+- Hardened server actions (`actions.ts`, `bookings/actions.ts`, `operator/actions.ts`, `operator/fleet/actions.ts`, `server/actions.ts`, `login/actions.ts`, `auth/actions.ts`) with strict UUID, calendar ISO date, enum allowlist, email, integer range, and text sanitization/length checks.
+- Guarded PostgREST `.or(...)` / `.in.(...)` UUID interpolations in `driver/page.tsx` and `operator/page.tsx` with `sanitizeFilterUuids()`.
+
+## 4. Searchable Pickup & Destination Inputs
+- Added `frontend/src/components/common/SearchableLocationSelect.tsx` allowing users to type letters to filter locations (prefix matches ranked first, matched text highlighted, keyboard navigation, clear button, and duplicate selection prevention).
+- Wired into `HomeClient.tsx` with **`Search pickup`** and **`Search destination`** placeholders while preserving selections when modifying search.
+
+## 5. Verification
+- **Unit tests**: 24/24 passing across `busSeatLayout.test.ts`, `errorMessages.test.ts`, and `inputValidation.test.ts`.
+- **ESLint**: 0 errors, 0 warnings across touched files.
+- **Production build (`next build`)**: Succeeded cleanly with exit code `0`.
+
+---
+
 # December 18, 2026 — Live Driver Bus Coordinate Sync & Map Bus Icon Marker
 
 **Date**: December 18, 2026 (2026-12-18)  

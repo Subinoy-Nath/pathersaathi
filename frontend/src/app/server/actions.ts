@@ -6,8 +6,8 @@ import { createAdminClient } from '@/utils/supabase/admin'
 import { normalizeIndianPhoneNumber, parseOptionalIndianPhone } from '@/utils/phone'
 import { getSafeAuthErrorMessage, getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
 import { isValidEmail, isValidUuid, sanitizePlainText } from '@/lib/inputValidation'
-import { HeaderNoticeVariant } from '@/lib/platformSettings'
-import { revalidatePath, updateTag } from 'next/cache'
+import type { HeaderNoticeVariant } from '@/lib/platformSettingsShared'
+import { revalidatePath, revalidateTag, updateTag } from 'next/cache'
 import { Database } from '@/types/database.types'
 
 type ActionResult = {
@@ -363,63 +363,93 @@ export interface UpdatePlatformControlsInput {
 export async function updatePlatformControls(
   input: UpdatePlatformControlsInput
 ): Promise<ActionResult> {
-  const { supabase, user, error } = await requireServerUser()
-  if (!user || error) {
-    return { success: false, error: error || 'Unauthorized' }
-  }
+  try {
+    const { supabase, user, error } = await requireServerUser()
+    if (!user || error) {
+      return { success: false, error: error || 'Unauthorized' }
+    }
 
-  const ticketMsg =
-    sanitizePlainText(input.ticket_booking_unavailable_message, 300) ||
-    'Ticket booking is temporarily unavailable. Please check back shortly.'
-  const wholeBusMsg =
-    sanitizePlainText(input.whole_bus_booking_unavailable_message, 300) ||
-    'Whole bus booking is temporarily unavailable. Please check back shortly.'
-  const maintTitle = sanitizePlainText(input.maintenance_title, 100) || 'Server Under Maintenance'
-  const maintMsg =
-    sanitizePlainText(input.maintenance_message, 500) ||
-    'We are currently performing scheduled maintenance to improve your experience. Please check back shortly.'
-  const noticeMsg = sanitizePlainText(input.header_notice_message, 200)
+    const ticketMsg =
+      sanitizePlainText(input.ticket_booking_unavailable_message, 300) ||
+      'Ticket booking is temporarily unavailable. Please check back shortly.'
+    const wholeBusMsg =
+      sanitizePlainText(input.whole_bus_booking_unavailable_message, 300) ||
+      'Whole bus booking is temporarily unavailable. Please check back shortly.'
+    const maintTitle = sanitizePlainText(input.maintenance_title, 100) || 'Server Under Maintenance'
+    const maintMsg =
+      sanitizePlainText(input.maintenance_message, 500) ||
+      'We are currently performing scheduled maintenance to improve your experience. Please check back shortly.'
+    const noticeMsg = sanitizePlainText(input.header_notice_message, 200)
 
-  if (input.header_notice_enabled && noticeMsg.length === 0) {
+    if (input.header_notice_enabled && noticeMsg.length === 0) {
+      return {
+        success: false,
+        error: 'Please enter a message before enabling the header announcement line.',
+      }
+    }
+
+    const validVariants: HeaderNoticeVariant[] = ['info', 'warning', 'critical', 'success']
+    const variant = validVariants.includes(input.header_notice_variant)
+      ? input.header_notice_variant
+      : 'info'
+
+    const { error: upsertError } = await supabase.from('platform_settings').upsert(
+      {
+        id: 1,
+        ticket_booking_enabled: Boolean(input.ticket_booking_enabled),
+        ticket_booking_unavailable_message: ticketMsg,
+        whole_bus_booking_enabled: Boolean(input.whole_bus_booking_enabled),
+        whole_bus_booking_unavailable_message: wholeBusMsg,
+        maintenance_mode: Boolean(input.maintenance_mode),
+        maintenance_title: maintTitle,
+        maintenance_message: maintMsg,
+        header_notice_enabled: Boolean(input.header_notice_enabled),
+        header_notice_message: noticeMsg,
+        header_notice_variant: variant,
+        updated_by: user.id,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    )
+
+    if (upsertError) {
+      return {
+        success: false,
+        error: getSafeErrorMessage(
+          upsertError,
+          'Failed to update platform controls. Please try again.',
+          'updatePlatformControls'
+        ),
+      }
+    }
+
+    try {
+      updateTag('platform-settings')
+    } catch (tagErr) {
+      console.error('[updatePlatformControls:updateTag]', tagErr)
+      try {
+        revalidateTag('platform-settings', 'max')
+      } catch (revalTagErr) {
+        console.error('[updatePlatformControls:revalidateTag]', revalTagErr)
+      }
+    }
+
+    try {
+      revalidatePath('/', 'layout')
+      revalidatePath('/server')
+    } catch (revalErr) {
+      console.error('[updatePlatformControls:revalidatePath]', revalErr)
+    }
+
+    return { success: true, message: 'Platform controls updated.' }
+  } catch (err) {
     return {
       success: false,
-      error: 'Please enter a message before enabling the header announcement line.',
+      error: getSafeErrorMessage(
+        err,
+        'Failed to save platform controls. Please refresh the page and try again.',
+        'updatePlatformControls:catch'
+      ),
     }
   }
-
-  const validVariants: HeaderNoticeVariant[] = ['info', 'warning', 'critical', 'success']
-  const variant = validVariants.includes(input.header_notice_variant)
-    ? input.header_notice_variant
-    : 'info'
-
-  const { error: upsertError } = await supabase.from('platform_settings').upsert(
-    {
-      id: 1,
-      ticket_booking_enabled: Boolean(input.ticket_booking_enabled),
-      ticket_booking_unavailable_message: ticketMsg,
-      whole_bus_booking_enabled: Boolean(input.whole_bus_booking_enabled),
-      whole_bus_booking_unavailable_message: wholeBusMsg,
-      maintenance_mode: Boolean(input.maintenance_mode),
-      maintenance_title: maintTitle,
-      maintenance_message: maintMsg,
-      header_notice_enabled: Boolean(input.header_notice_enabled),
-      header_notice_message: noticeMsg,
-      header_notice_variant: variant,
-      updated_by: user.id,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'id' }
-  )
-
-  if (upsertError) {
-    return {
-      success: false,
-      error: getSafeErrorMessage(upsertError, 'Failed to update platform controls. Please try again.', 'updatePlatformControls'),
-    }
-  }
-
-  updateTag('platform-settings')
-  revalidatePath('/', 'layout')
-  revalidatePath('/server')
-  return { success: true, message: 'Platform controls updated.' }
 }

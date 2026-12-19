@@ -128,3 +128,32 @@ body {
   animation: bus-radar 2s infinite ease-out;
   pointer-events: none;
 }
+
+/* Smooth slow marquee for long header announcement messages */
+@keyframes header-notice-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.header-notice-marquee {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  white-space: nowrap;
+  will-change: transform;
+  animation: header-notice-marquee var(--marquee-duration, 22s) linear infinite;
+}
+
+.header-notice-viewport:hover .header-notice-marquee {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header-notice-marquee {
+    animation: none;
+  }
+}

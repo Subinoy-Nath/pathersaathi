@@ -4,7 +4,7 @@ import { useState, useMemo } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { PlatformSettings, HeaderNoticeVariant } from '@/lib/platformSettings'
+import type { PlatformSettings, HeaderNoticeVariant } from '@/lib/platformSettingsShared'
 import {
   addOperator,
   updateOperatorStatus,
@@ -124,7 +124,7 @@ export default function ServerClient({
     [initialOperators]
   )
 
-  const saveControls = async (overrides?: Partial<PlatformSettings>) => {
+  const saveControls = async (overrides?: Partial<PlatformSettings>): Promise<boolean> => {
     setSavingControls(true)
     try {
       const payload = {
@@ -146,11 +146,23 @@ export default function ServerClient({
       if (res.success) {
         toast.success(res.message || 'Operations settings updated!')
         router.refresh()
-      } else {
-        toast.error(res.error || 'Failed to update settings.')
+        return true
       }
-    } catch {
-      toast.error('Unexpected error while saving controls.')
+      toast.error(res.error || 'Failed to update settings.')
+      return false
+    } catch (err) {
+      console.error('[saveControls]', err)
+      const errMsg = err instanceof Error ? err.message : ''
+      if (
+        errMsg.includes('Failed to find Server Action') ||
+        errMsg.includes('UnrecognizedActionError') ||
+        errMsg.includes('older or newer deployment')
+      ) {
+        toast.error('This page is out of date after an update. Refresh the page and try again.')
+      } else {
+        toast.error('Could not save controls right now. Please refresh and try again.')
+      }
+      return false
     } finally {
       setSavingControls(false)
     }
@@ -170,12 +182,27 @@ export default function ServerClient({
       return
     }
 
+    const prevVal =
+      field === 'ticket_booking_enabled'
+        ? ticketEnabled
+        : field === 'whole_bus_booking_enabled'
+        ? wholeBusEnabled
+        : field === 'maintenance_mode'
+        ? maintenanceMode
+        : headerNoticeEnabled
+
     if (field === 'ticket_booking_enabled') setTicketEnabled(nextVal)
     if (field === 'whole_bus_booking_enabled') setWholeBusEnabled(nextVal)
     if (field === 'maintenance_mode') setMaintenanceMode(nextVal)
     if (field === 'header_notice_enabled') setHeaderNoticeEnabled(nextVal)
 
-    await saveControls({ [field]: nextVal })
+    const ok = await saveControls({ [field]: nextVal })
+    if (!ok) {
+      if (field === 'ticket_booking_enabled') setTicketEnabled(prevVal)
+      if (field === 'whole_bus_booking_enabled') setWholeBusEnabled(prevVal)
+      if (field === 'maintenance_mode') setMaintenanceMode(prevVal)
+      if (field === 'header_notice_enabled') setHeaderNoticeEnabled(prevVal)
+    }
   }
 
   const handleAddOperatorSubmit = async (formData: FormData) => {

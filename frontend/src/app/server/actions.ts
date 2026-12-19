@@ -6,6 +6,7 @@ import { createAdminClient } from '@/utils/supabase/admin'
 import { normalizeIndianPhoneNumber, parseOptionalIndianPhone } from '@/utils/phone'
 import { getSafeAuthErrorMessage, getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
 import { isValidEmail, isValidUuid, sanitizePlainText } from '@/lib/inputValidation'
+import { checkUniqueEmailAndPhone } from '@/lib/uniqueAccountCheck'
 import type { HeaderNoticeVariant } from '@/lib/platformSettingsShared'
 import { revalidatePath, revalidateTag, updateTag } from 'next/cache'
 import { Database } from '@/types/database.types'
@@ -126,6 +127,23 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
     return { success: false, error: 'Initial password must be between 8 and 128 characters.' }
   }
 
+  const { emailTaken, phoneTaken } = await checkUniqueEmailAndPhone({
+    email,
+    phoneNumber: normalizedPhone,
+  })
+  if (emailTaken) {
+    return {
+      success: false,
+      error: "An account with this email already exists. Use 'Promote Existing User' instead.",
+    }
+  }
+  if (phoneTaken) {
+    return {
+      success: false,
+      error: 'This phone number is already registered with another account.',
+    }
+  }
+
   const businessDetails = businessName ? { business_name: businessName } : null
   const adminClient = createAdminClient()
 
@@ -162,6 +180,13 @@ export async function addOperator(formData: FormData): Promise<ActionResult> {
     )
 
     if (upsertError) {
+      if (upsertError.code === '23505') {
+        await adminClient.auth.admin.deleteUser(created.user.id).catch(() => {})
+        return {
+          success: false,
+          error: 'An account with this email or phone number already exists.',
+        }
+      }
       return {
         success: false,
         error: getSafeErrorMessage(upsertError, 'Operator account created, but updating profile details failed. Please try again.', 'addOperator:upsertProfile'),

@@ -141,6 +141,9 @@ export function getSafeAuthErrorMessage(
   if (msg.includes('email not confirmed')) {
     return 'Please verify your email address before logging in. Check your inbox and spam folder.'
   }
+  if (msg.includes('email or phone') && (msg.includes('already exists') || msg.includes('duplicate'))) {
+    return 'An account with this email or phone number already exists. Please log in instead.'
+  }
   if (
     msg.includes('user already registered') ||
     msg.includes('already been registered') ||

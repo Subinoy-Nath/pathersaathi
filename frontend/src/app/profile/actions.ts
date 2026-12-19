@@ -3,6 +3,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { getSafeAuthErrorMessage, getSafeErrorMessage } from '@/lib/errorMessages'
+import { checkUniqueEmailAndPhone } from '@/lib/uniqueAccountCheck'
 
 // Strict Indian phone number format
 const PHONE_REGEX = /^\+91[0-9]{10}$/
@@ -30,6 +31,18 @@ export async function updateProfile(formData: FormData) {
     return { success: false, error: 'Phone number must be in format +91XXXXXXXXXX (10 digits after +91).' }
   }
 
+  // 4B. Ensure phone number isn't already linked to another active account
+  const { phoneTaken } = await checkUniqueEmailAndPhone({
+    phoneNumber: phone_number,
+    excludeUserId: user.id,
+  })
+  if (phoneTaken) {
+    return {
+      success: false,
+      error: 'This phone number is already registered with another account.',
+    }
+  }
+
   // 5. Explicit field whitelist — never spread formData onto DB update
   const { error: updateError } = await supabase
     .from('users')
@@ -40,6 +53,12 @@ export async function updateProfile(formData: FormData) {
     .eq('id', user.id)
 
   if (updateError) {
+    if (updateError.code === '23505') {
+      return {
+        success: false,
+        error: 'This phone number is already registered with another account.',
+      }
+    }
     return {
       success: false,
       error: getSafeErrorMessage(

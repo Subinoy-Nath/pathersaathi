@@ -6,6 +6,7 @@ import { createClient } from '@/utils/supabase/server'
 import { normalizeIndianPhoneNumber } from '@/utils/phone'
 import { getSafeAuthErrorMessage } from '@/lib/errorMessages'
 import { isValidEmail, sanitizePlainText } from '@/lib/inputValidation'
+import { checkUniqueEmailAndPhone } from '@/lib/uniqueAccountCheck'
 
 export async function login(formData: FormData) {
   const email = ((formData.get('email') as string) || '').trim().toLowerCase()
@@ -58,6 +59,26 @@ export async function signup(formData: FormData) {
     redirect('/login?mode=signup&message=Name is required and must be at least 2 characters')
   }
 
+  // Enforce unique email and phone number before creating an auth account
+  const { emailTaken, phoneTaken } = await checkUniqueEmailAndPhone({
+    email,
+    phoneNumber: phone_number,
+  })
+  if (emailTaken) {
+    redirect(
+      `/login?mode=signup&message=${encodeURIComponent(
+        'An account with this email already exists. Please log in instead.'
+      )}`
+    )
+  }
+  if (phoneTaken) {
+    redirect(
+      `/login?mode=signup&message=${encodeURIComponent(
+        'This phone number is already registered with another account. Please use a different number or log in.'
+      )}`
+    )
+  }
+
   const data = {
     email,
     password,
@@ -78,6 +99,15 @@ export async function signup(formData: FormData) {
       'signup'
     )
     redirect(`/login?mode=signup&message=${encodeURIComponent(safeMsg)}`)
+  }
+
+  // Supabase returns an obfuscated user with empty identities when email already exists
+  if (authData.user && Array.isArray(authData.user.identities) && authData.user.identities.length === 0) {
+    redirect(
+      `/login?mode=signup&message=${encodeURIComponent(
+        'An account with this email already exists. Please log in instead.'
+      )}`
+    )
   }
 
   // If session is null after signup, email verification is required

@@ -6,6 +6,7 @@ import { parseOptionalIndianPhone } from '@/utils/phone'
 import { revalidatePath, updateTag } from 'next/cache'
 import { validateDriverId, UUID_REGEX } from './driverValidation'
 import { getSafeAuthErrorMessage, getSafeErrorMessage } from '@/lib/errorMessages'
+import { checkUniqueEmailAndPhone } from '@/lib/uniqueAccountCheck'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 // Validation constants
@@ -1570,6 +1571,23 @@ export async function addDriverAccount(formData: FormData) {
     return { success: false, error: 'Driver PIN / password must be at least 6 characters.' }
   }
 
+  const { emailTaken, phoneTaken } = await checkUniqueEmailAndPhone({
+    email: targetEmail,
+    phoneNumber: normalizedPhone,
+  })
+  if (emailTaken) {
+    return {
+      success: false,
+      error: 'An account with this email already exists.',
+    }
+  }
+  if (phoneTaken) {
+    return {
+      success: false,
+      error: 'This phone number is already registered with another account.',
+    }
+  }
+
   const adminClient = createAdminClient()
   if (!adminClient) {
     return {
@@ -1609,6 +1627,13 @@ export async function addDriverAccount(formData: FormData) {
   )
 
   if (upsertError) {
+    if (upsertError.code === '23505') {
+      await adminClient.auth.admin.deleteUser(created.user.id).catch(() => {})
+      return {
+        success: false,
+        error: 'An account with this email or phone number already exists.',
+      }
+    }
     return { success: false, error: getSafeErrorMessage(upsertError, 'Driver account created, but saving profile details failed. Please update it later.', 'addDriverAccount:upsertProfile') }
   }
 

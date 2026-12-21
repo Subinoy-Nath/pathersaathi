@@ -14,6 +14,20 @@
 - `supabase/migrations/20261221000001_vehicle_custom_seat_layout.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261221000002_vehicle_images_bucket.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261221000003_whole_vehicle_availability.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261221000004_whole_vehicle_contact_phone.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261221000005_upcoming_whole_vehicle_reservations.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261221000006_require_whole_vehicle_phone.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261221000007_purge_old_bookings_1month.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261221000008_booking_cutoff_10min.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261221000009_vehicle_seat_booking_enabled.sql` (new, applied to remote Supabase)
+- `frontend/package.json`
+- `frontend/package-lock.json`
+- `frontend/src/components/ExportBookingsButtons.tsx` (new)
+- `frontend/src/components/operator/OperatorBookingsSection.tsx` (new)
+- `frontend/src/app/bookings/page.tsx`
+- `frontend/src/app/bookings/actions.ts`
+- `frontend/src/app/operator/page.tsx`
+- `frontend/src/app/operator/actions.ts`
 - `frontend/next.config.ts`
 - `frontend/src/types/database.types.ts`
 - `frontend/src/lib/busSeatLayout.ts`
@@ -136,12 +150,46 @@ Simplified the passenger live tracking map to display only the live bus pointer 
   - Serves `google.com, pub-<id>, DIRECT, f08c47fec0942fa0` automatically when `NEXT_PUBLIC_ADSENSE_CLIENT_ID` is set (`404` otherwise).
   - Updated Privacy Policy (v2.1, December 21, 2026) with Google AdSense third-party cookie disclosure and opt-out links.
 
-## 12. Verification
-- **Database migrations**: `20261221000001_vehicle_custom_seat_layout.sql`, `20261221000002_vehicle_images_bucket.sql`, and `20261221000003_whole_vehicle_availability.sql` applied cleanly to remote Supabase.
-- **Live RPC check**: `get_reserved_whole_vehicles('2026-10-02')` returned `HTTP 200 reserved count: 1` (excluding rejected booking); `get_reserved_whole_vehicles('2026-12-21')` returned `HTTP 200 count= 0`.
+## 12. Whole-Bus Booking Fixes, Required Phone & Bilingual Confirmation
+- **Fixed `PGRST201` Ambiguous Join** (`actions.ts`):
+  - Disambiguated `users(whatsapp_number)` → `users!vehicles_owner_id_fkey(whatsapp_number)` in both `createWholeVehicleBooking` and `createTicketBooking` (resolving HTTP `300` `PGRST201` caused by adding `vehicles.assigned_driver_id`).
+- **Required Callback Phone & Bilingual Confirmation** (`20261221000004_whole_vehicle_contact_phone.sql`, `20261221000006_require_whole_vehicle_phone.sql`, `database.types.ts`, `actions.ts`, `HomeClient.tsx`):
+  - Added `bookings.contact_phone` and enforced a valid E.164 Indian mobile number (`+91[6-9]XXXXXXXXX`) across UI modal, Server Action, and `book_whole_vehicle_atomic` RPC.
+  - Clicking **Request Charter** now prompts for a mobile number, shows a full-screen blocking **Processing Charter Request...** loading overlay (eliminating double clicks), and displays the confirmation notice in both **English** and **Bengali**.
+
+## 13. Instant Whole-Bus Availability Checks (`0ms` Date Switching)
+- **Bulk Upcoming Reservations RPC & SSR Preload** (`20261221000005_upcoming_whole_vehicle_reservations.sql`, `cachedPublicData.ts`, `page.tsx`, `HomeClient.tsx`):
+  - Added privacy-safe `get_upcoming_reserved_whole_vehicles(p_from_date)` returning upcoming `(travel_date, vehicle_id)` pairs in one query.
+  - Preloaded `initialReservationsByDate` on SSR and replaced per-click Server Action waits with instant in-memory lookup plus silent direct-Supabase background sync (`30s` throttle).
+
+## 14. Booking Lifecycle Rules (Past-Date Cancel, 1-Month Purge, 10-Min Cutoff)
+- **Past-Date Cancel Removal** (`bookings/page.tsx`, `bookings/actions.ts`, `operator/page.tsx`, `operator/actions.ts`, `BookingActionButtons.tsx`):
+  - Hides **Cancel Booking** in both customer and operator views and blocks cancellations server-side once `travel_date < today (IST)`.
+- **1-Month Automatic Booking Removal** (`20261221000007_purge_old_bookings_1month.sql`, `bookings/page.tsx`, `operator/page.tsx`):
+  - Added `purge_old_bookings_1month()` (soft-deletes bookings & linked `booking_vehicles`, releases lingering `booking_seats`), executed immediately, scheduled daily via `pg_cron` (`02:00 AM IST`), and filtered immediately in both UI queries.
+- **10-Minute Pre-Departure Cutoff** (`20261221000008_booking_cutoff_10min.sql`, `actions.ts`, `HomeClient.tsx`):
+  - Enforced `departure_time > now() + 10 minutes` across search results, **Booking Closed** button state, `createTicketBooking`, and `book_specific_seats` RPC.
+
+## 15. Operator Dashboard: Separated Tabs, Per-Bus Daily Files, PDF Export & Action Overlay
+- **Export PDF Only** (`package.json`, `ExportBookingsButtons.tsx`):
+  - Added `jspdf` and `jspdf-autotable` (lazy-loaded), removed static **Export CSV**, and enabled branded landscape A4 PDF downloads with ASCII-safe formatting and per-bus report titles/filenames.
+- **Separated Seat Bookings & Whole Bus Tabs** (`OperatorBookingsSection.tsx`, `operator/page.tsx`):
+  - Separated **Seat Bookings** (per-bus daily booking files with **Today / Tomorrow / Date Picker**, seat-sorted passenger lists, and one-click per-bus **Export PDF**) from **Whole Bus** charters (with date range **Filters** and dedicated PDF export).
+- **One-Tap Call Pill & Blocking Action Overlay** (`operator/page.tsx`, `BookingActionButtons.tsx`):
+  - Displays callback numbers (`b.contact_phone || cust?.phone_number`) as clickable `tel:` call pills (and targets that same number for WhatsApp approvals).
+  - Added a portal-rendered full-screen blurred loading overlay for **Approve / Reject / Cancel** operations.
+
+## 16. Real-Time Per-Bus Seat Booking Toggle
+- **Database, Server Action & Realtime Sync** (`20261221000009_vehicle_seat_booking_enabled.sql`, `database.types.ts`, `operator/fleet/actions.ts`, `operator/fleet/FleetClient.tsx`, `actions.ts`, `HomeClient.tsx`):
+  - Added `vehicles.seat_booking_enabled BOOLEAN NOT NULL DEFAULT true`, added `public.vehicles` to `supabase_realtime`, and enforced the flag inside `book_specific_seats`, `searchSchedules`, and `createTicketBooking`.
+  - Added a live **Seat Booking: ON / OFF** toggle on every vehicle card in Fleet Cockpit with optimistic state, rollback, and Supabase Realtime sync to both operators and customers viewing search results.
+
+## 17. Verification
+- **Database migrations**: All 9 December 21 migrations (`20261221000001`–`20261221000009`) applied cleanly to remote Supabase.
+- **Live checks**: Verified `PGRST201` fix (`HTTP 200`), `bookings.contact_phone` (`HTTP 200`), `get_upcoming_reserved_whole_vehicles` (`HTTP 200`, `6` rows), and `0` active bookings older than 1 month.
 - **Unit tests**: `busSeatLayout.test.ts` **19/19 passed** (29/29 across `busSeatLayout.test.ts`, `inputValidation.test.ts`, `errorMessages.test.ts`).
 - **ESLint**: 0 errors, 0 warnings across touched files.
-- **Production build (`next build`)**: Succeeded cleanly with exit code `0` (including `/ads.txt` with `frontend/.env.local` loaded).
+- **Production build (`next build`)**: Succeeded cleanly with exit code `0`.
 
 ---
 

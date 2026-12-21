@@ -862,6 +862,7 @@ export type Database = {
           permit_expiry_date: string | null
           price_per_day: number | null
           registration_number: string | null
+          seat_layout: Json | null
           updated_at: string
           vehicle_type: string
         }
@@ -882,6 +883,7 @@ export type Database = {
           permit_expiry_date?: string | null
           price_per_day?: number | null
           registration_number?: string | null
+          seat_layout?: Json | null
           updated_at?: string
           vehicle_type?: string
         }
@@ -902,6 +904,7 @@ export type Database = {
           permit_expiry_date?: string | null
           price_per_day?: number | null
           registration_number?: string | null
+          seat_layout?: Json | null
           updated_at?: string
           vehicle_type?: string
         }

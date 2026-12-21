@@ -28,6 +28,7 @@ import {
   WifiOff,
   Radio,
   Crosshair,
+  Loader2,
   PauseCircle
 } from 'lucide-react'
 
@@ -93,6 +94,7 @@ export default function DriverCockpitPage() {
   const [loading, setLoading] = useState(true)
   const [starting, setStarting] = useState(false)
   const [togglingShare, setTogglingShare] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
   const [gpsReady, setGpsReady] = useState(false)
   const wakeLockReady = useSyncExternalStore(
     emptySubscribe,
@@ -409,6 +411,7 @@ export default function DriverCockpitPage() {
   }
 
   const handleLogout = async () => {
+    setLoggingOut(true)
     cockpitLocation.stopTracking(true)
     clearPersistedDriverTracking()
     await wakeLock.releaseLock()
@@ -449,10 +452,15 @@ export default function DriverCockpitPage() {
           <button
             type="button"
             onClick={handleLogout}
-            className="p-2 rounded-xl bg-[#002B22] border border-[#004D40] text-red-400 hover:bg-red-950/40 active:scale-95"
+            disabled={loggingOut}
+            className="p-2 rounded-xl bg-[#002B22] border border-[#004D40] text-red-400 hover:bg-red-950/40 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
             title="Logout"
           >
-            <LogOut className="w-4 h-4" />
+            {loggingOut ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <LogOut className="w-4 h-4" />
+            )}
           </button>
         </div>
       </div>
@@ -704,10 +712,13 @@ export default function DriverCockpitPage() {
                         <>
                           <PauseCircle className="w-3.5 h-3.5" /> Stop GPS
                         </>
+                      ) : togglingShare ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Processing...
+                        </>
                       ) : (
                         <>
-                          <Crosshair className="w-3.5 h-3.5" />{' '}
-                          {togglingShare ? 'Starting...' : 'Share Live GPS'}
+                          <Crosshair className="w-3.5 h-3.5" /> Share Live GPS
                         </>
                       )}
                     </button>

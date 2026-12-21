@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { logout } from '@/app/auth/actions'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useTransition } from 'react'
 import Image from 'next/image'
 import { usePathname } from 'next/navigation'
 import { NAV_LOGO_IMAGE } from '@/lib/staticAssets'
@@ -14,6 +14,14 @@ type NavbarProps = {
 
 export default function Navbar({ user, role }: NavbarProps) {
   const [isMenuOpen, setIsMenuOpen] = useState(false)
+  const [isLoggingOut, startLogoutTransition] = useTransition()
+
+  const handleLogout = () => {
+    setIsMenuOpen(false)
+    startLogoutTransition(async () => {
+      await logout()
+    })
+  }
   const pathname = usePathname()
 
   const handleHomeClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -96,10 +104,14 @@ export default function Navbar({ user, role }: NavbarProps) {
                   <span className="material-symbols-outlined text-[20px]">person</span>
                 </Link>
                 <button
-                  onClick={() => logout()}
-                  className="bg-gray-100 text-gray-700 hover:bg-gray-200 px-4 py-2 rounded-lg text-sm font-medium transition"
+                  onClick={handleLogout}
+                  disabled={isLoggingOut}
+                  className="bg-gray-100 text-gray-700 hover:bg-gray-200 px-4 py-2 rounded-lg text-sm font-medium transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5"
                 >
-                  Logout
+                  {isLoggingOut && (
+                    <span className="material-symbols-outlined animate-spin text-[16px]">progress_activity</span>
+                  )}
+                  {isLoggingOut ? 'Logging out...' : 'Logout'}
                 </button>
               </div>
             ) : (
@@ -196,13 +208,14 @@ export default function Navbar({ user, role }: NavbarProps) {
                   My Profile
                 </Link>
                 <button
-                  onClick={() => {
-                    setIsMenuOpen(false)
-                    logout()
-                  }}
-                  className="w-full py-4 bg-red-50 border border-red-100 rounded-xl text-center font-bold text-red-600 shadow-sm hover:shadow-md hover:bg-red-100 transition-all"
+                  onClick={handleLogout}
+                  disabled={isLoggingOut}
+                  className="w-full py-4 bg-red-50 border border-red-100 rounded-xl text-center font-bold text-red-600 shadow-sm hover:shadow-md hover:bg-red-100 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
-                  Logout
+                  {isLoggingOut && (
+                    <span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
+                  )}
+                  {isLoggingOut ? 'Logging out...' : 'Logout'}
                 </button>
               </>
             ) : (

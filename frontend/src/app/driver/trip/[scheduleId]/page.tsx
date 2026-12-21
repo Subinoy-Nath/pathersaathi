@@ -23,7 +23,8 @@ import {
   Crosshair,
   PauseCircle,
   PlayCircle,
-  ArrowLeft
+  ArrowLeft,
+  Loader2
 } from 'lucide-react'
 
 interface ScheduleDetails {
@@ -58,6 +59,7 @@ export default function DriverTripHUDPage({
   const [loadingSchedule, setLoadingSchedule] = useState<boolean>(true)
   const [endingTrip, setEndingTrip] = useState<boolean>(false)
   const [quickNoteStatus, setQuickNoteStatus] = useState<string | null>(null)
+  const [sendingNote, setSendingNote] = useState<string | null>(null)
   const [secondsSinceSync, setSecondsSinceSync] = useState<number>(0)
 
   // Hold-to-end 2000ms state
@@ -209,18 +211,23 @@ export default function DriverTripHUDPage({
 
   // Quick Action Buttons (Rest Stop, Traffic Delay) via SECURITY DEFINER RPC
   const handleBroadcastQuickNote = async (note: string) => {
+    if (sendingNote) return
+    setSendingNote(note)
     try {
-      setQuickNoteStatus(note)
       const { error } = await supabase.rpc('driver_post_status_note', {
         p_schedule_id: scheduleId,
         p_note: `Driver Update: ${note}`,
       })
       if (error) {
         console.warn('Failed to post driver note:', error)
+      } else {
+        setQuickNoteStatus(note)
+        setTimeout(() => setQuickNoteStatus(null), 3000)
       }
-      setTimeout(() => setQuickNoteStatus(null), 3000)
     } catch (err) {
       console.warn('Failed to post driver note:', err)
+    } finally {
+      setSendingNote(null)
     }
   }
 
@@ -533,20 +540,38 @@ export default function DriverTripHUDPage({
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
+            disabled={sendingNote !== null}
             onClick={() => handleBroadcastQuickNote('15-Minute Tea/Rest Break')}
-            className="h-14 bg-[#002B22] hover:bg-[#00382d] border border-[#004D40] text-white rounded-2xl flex items-center justify-center gap-2 text-xs font-bold active:scale-95 transition-all"
+            className="h-14 bg-[#002B22] hover:bg-[#00382d] border border-[#004D40] text-white rounded-2xl flex items-center justify-center gap-2 text-xs font-bold active:scale-95 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <Coffee className="w-4 h-4 text-[#FFB300]" />
-            <span>১৫ মিনিট বিরতি / 15m Break</span>
+            {sendingNote === '15-Minute Tea/Rest Break' ? (
+              <Loader2 className="w-4 h-4 animate-spin text-[#00E676]" />
+            ) : (
+              <Coffee className="w-4 h-4 text-[#FFB300]" />
+            )}
+            <span>
+              {sendingNote === '15-Minute Tea/Rest Break'
+                ? 'Sending...'
+                : '১৫ মিনিট বিরতি / 15m Break'}
+            </span>
           </button>
 
           <button
             type="button"
+            disabled={sendingNote !== null}
             onClick={() => handleBroadcastQuickNote('Traffic Congestion / Heavy Delay')}
-            className="h-14 bg-[#002B22] hover:bg-[#00382d] border border-[#004D40] text-white rounded-2xl flex items-center justify-center gap-2 text-xs font-bold active:scale-95 transition-all"
+            className="h-14 bg-[#002B22] hover:bg-[#00382d] border border-[#004D40] text-white rounded-2xl flex items-center justify-center gap-2 text-xs font-bold active:scale-95 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <AlertOctagon className="w-4 h-4 text-red-400" />
-            <span>ট্রাফিক জ্যাম / Traffic Delay</span>
+            {sendingNote === 'Traffic Congestion / Heavy Delay' ? (
+              <Loader2 className="w-4 h-4 animate-spin text-[#00E676]" />
+            ) : (
+              <AlertOctagon className="w-4 h-4 text-red-400" />
+            )}
+            <span>
+              {sendingNote === 'Traffic Congestion / Heavy Delay'
+                ? 'Sending...'
+                : 'ট্রাফিক জ্যাম / Traffic Delay'}
+            </span>
           </button>
         </div>
 

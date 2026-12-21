@@ -24,6 +24,9 @@ export function useScreenWakeLock() {
 
     try {
       shouldLockRef.current = true
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return false
+      }
       const sentinel = await navigator.wakeLock.request('screen')
       wakeLockRef.current = sentinel
       setIsLocked(true)

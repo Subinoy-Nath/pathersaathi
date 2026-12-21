@@ -7,10 +7,43 @@ import { revalidatePath, updateTag } from 'next/cache'
 import { validateDriverId, UUID_REGEX } from './driverValidation'
 import { getSafeAuthErrorMessage, getSafeErrorMessage } from '@/lib/errorMessages'
 import { checkUniqueEmailAndPhone } from '@/lib/uniqueAccountCheck'
+import { validateCustomSeatLayout } from '@/lib/busSeatLayout'
+import { sanitizePlainText } from '@/lib/inputValidation'
+import type { Json } from '@/types/database.types'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 // Validation constants
 const IMAGE_URL_REGEX = /^\/images\/[a-zA-Z0-9_\-]+\.(jpg|jpeg|png|webp)$/
+const MAX_VEHICLE_IMAGE_BYTES = 2 * 1024 * 1024 // 2 MB
+const ALLOWED_IMAGE_MIME_TYPES: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+}
+
+function detectImageExtensionFromBytes(buf: Uint8Array): string | null {
+  if (buf.length < 12) return null
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg'
+  // PNG: 89 50 4E 47
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png'
+  // WebP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+    buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+  ) {
+    return 'webp'
+  }
+  return null
+}
+
+function isAllowedVehicleImageUrl(url: string): boolean {
+  if (IMAGE_URL_REGEX.test(url)) return true
+  const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  if (!baseUrl) return false
+  const prefix = `${baseUrl.replace(/\/$/, '')}/storage/v1/object/public/vehicle-images/`
+  return url.startsWith(prefix) && !url.includes('..')
+}
 
 /**
  * Upsert a vehicle. If vehicleId is provided, updates existing; otherwise creates new.
@@ -60,9 +93,9 @@ export async function upsertVehicle(formData: FormData) {
     return { success: false, error: 'Capacity must be between 1 and 100 seats.' }
   }
 
-  // Validate image_url: only relative /images/ paths allowed for MVP
-  if (image_url && !IMAGE_URL_REGEX.test(image_url)) {
-    return { success: false, error: 'Image URL must be a relative path like /images/bus1.jpg' }
+  // Validate image_url: relative /images/ path or uploaded vehicle-images storage URL
+  if (image_url && !isAllowedVehicleImageUrl(image_url)) {
+    return { success: false, error: 'Image URL must be a valid bus image path.' }
   }
 
   // 4. Build whitelisted payload — owner_id is ALWAYS from auth
@@ -1637,4 +1670,198 @@ export async function addDriverAccount(formData: FormData) {
   updateTag('user-role')
   revalidatePath('/operator/fleet')
   return { success: true, driverId: created.user.id }
+}
+
+/**
+ * Updates a vehicle's custom row-by-row seat layout (door side, driver side, integer seat numbers)
+ * and keeps vehicles.capacity_seats synced with the placed seat count.
+ */
+export async function updateVehicleSeatLayout(vehicleId: string, rawLayout: unknown) {
+  if (!UUID_REGEX.test(vehicleId || '')) {
+    return { success: false, error: 'Invalid vehicle ID.' }
+  }
+
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  const { data: vehicle } = await supabase
+    .from('vehicles')
+    .select('id, owner_id')
+    .eq('id', vehicleId)
+    .is('deleted_at', null)
+    .single()
+
+  if (!vehicle || vehicle.owner_id !== user.id) {
+    return { success: false, error: 'You can only edit seat layouts for your own vehicles.' }
+  }
+
+  const validated = validateCustomSeatLayout(rawLayout)
+  if (!validated.valid || !validated.layout) {
+    return { success: false, error: validated.error || 'Invalid seat layout.' }
+  }
+
+  const { error: updateError } = await supabase
+    .from('vehicles')
+    .update({
+      seat_layout: validated.layout as unknown as Json,
+      capacity_seats: validated.seatCount,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', vehicleId)
+    .eq('owner_id', user.id)
+
+  if (updateError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        updateError,
+        'Failed to save seat layout. Please try again.',
+        'updateVehicleSeatLayout'
+      ),
+    }
+  }
+
+  updateTag('vehicles')
+  updateTag('schedules')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/')
+  return { success: true, seatCount: validated.seatCount }
+}
+
+/**
+ * Updates a bus's name, registration number, features, active status, and optional uploaded photo.
+ * Validates MIME type, file size (max 2 MB), and image magic bytes before uploading to Storage.
+ */
+export async function updateVehicleDetails(formData: FormData) {
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  const vehicleId = ((formData.get('vehicle_id') as string) || '').trim()
+  if (!UUID_REGEX.test(vehicleId)) {
+    return { success: false, error: 'Invalid vehicle ID.' }
+  }
+
+  const name = sanitizePlainText(formData.get('name'), 100)
+  const registration_number = sanitizePlainText(formData.get('registration_number'), 40) || null
+  const features = sanitizePlainText(formData.get('features'), 160) || null
+  const is_active = formData.get('is_active') === 'true'
+  const removePhoto = formData.get('remove_photo') === 'true'
+  const photoEntry = formData.get('photo')
+
+  if (!name || name.length < 2) {
+    return { success: false, error: 'Bus name must be at least 2 characters.' }
+  }
+
+  const { data: existing, error: fetchErr } = await supabase
+    .from('vehicles')
+    .select('id, owner_id, image_url')
+    .eq('id', vehicleId)
+    .is('deleted_at', null)
+    .single()
+
+  if (fetchErr || !existing || existing.owner_id !== user.id) {
+    return { success: false, error: 'You can only edit your own vehicles.' }
+  }
+
+  let nextImageUrl: string | null = removePhoto ? null : existing.image_url
+
+  if (photoEntry instanceof File && photoEntry.size > 0) {
+    if (photoEntry.size > MAX_VEHICLE_IMAGE_BYTES) {
+      return { success: false, error: 'Photo is too large. Maximum allowed size is 2 MB.' }
+    }
+
+    const mimeExt = ALLOWED_IMAGE_MIME_TYPES[photoEntry.type]
+    if (!mimeExt) {
+      return { success: false, error: 'Only JPG, PNG, or WebP images are allowed.' }
+    }
+
+    const arrayBuffer = await photoEntry.arrayBuffer()
+    const bytes = new Uint8Array(arrayBuffer)
+    const detectedExt = detectImageExtensionFromBytes(bytes)
+    if (!detectedExt) {
+      return { success: false, error: 'Uploaded file is not a valid JPG, PNG, or WebP image.' }
+    }
+
+    const objectPath = `${user.id}/${vehicleId}-${Date.now()}.${detectedExt}`
+    const { error: uploadErr } = await supabase.storage
+      .from('vehicle-images')
+      .upload(objectPath, bytes, {
+        contentType:
+          detectedExt === 'jpg'
+            ? 'image/jpeg'
+            : detectedExt === 'png'
+            ? 'image/png'
+            : 'image/webp',
+        upsert: true,
+        cacheControl: '3600',
+      })
+
+    if (uploadErr) {
+      return {
+        success: false,
+        error: getSafeErrorMessage(
+          uploadErr,
+          'Could not upload bus photo. Please try again.',
+          'updateVehicleDetails:upload'
+        ),
+      }
+    }
+
+    const { data: publicUrlData } = supabase.storage
+      .from('vehicle-images')
+      .getPublicUrl(objectPath)
+    nextImageUrl = publicUrlData.publicUrl
+  }
+
+  const { error: updateErr } = await supabase
+    .from('vehicles')
+    .update({
+      name,
+      registration_number,
+      features,
+      image_url: nextImageUrl,
+      is_active,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', vehicleId)
+    .eq('owner_id', user.id)
+
+  if (updateErr) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        updateErr,
+        'Failed to update bus details. Please try again.',
+        'updateVehicleDetails:update'
+      ),
+    }
+  }
+
+  // Clean up previous uploaded storage photo (never deletes static /images/* files)
+  if (
+    existing.image_url &&
+    existing.image_url !== nextImageUrl &&
+    existing.image_url.includes('/storage/v1/object/public/vehicle-images/')
+  ) {
+    const marker = '/storage/v1/object/public/vehicle-images/'
+    const idx = existing.image_url.indexOf(marker)
+    const oldPath = idx >= 0 ? existing.image_url.slice(idx + marker.length) : ''
+    if (oldPath && oldPath.startsWith(`${user.id}/`)) {
+      await supabase.storage.from('vehicle-images').remove([oldPath]).catch(() => {})
+    }
+  }
+
+  updateTag('vehicles')
+  updateTag('schedules')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/')
+  return { success: true, image_url: nextImageUrl }
 }

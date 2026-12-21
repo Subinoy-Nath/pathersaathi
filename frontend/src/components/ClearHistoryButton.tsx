@@ -18,11 +18,17 @@ export default function ClearHistoryButton() {
         }
       })}
       disabled={isPending}
-      className="bg-[#ffebee] text-red-600 px-4 py-1.5 rounded-lg text-xs font-bold hover:bg-red-100 transition-colors disabled:opacity-50 flex items-center gap-1 group"
+      className="bg-[#ffebee] text-red-600 px-4 py-1.5 rounded-lg text-xs font-bold hover:bg-red-100 transition-colors disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1 group"
       title="Hide rejected and cancelled bookings from this view"
     >
-      <span className="material-symbols-outlined text-[16px] group-hover:scale-110 transition-transform">clear_all</span>
-      {isPending ? 'Clearing...' : 'Clear History'}
+      <span
+        className={`material-symbols-outlined text-[16px] ${
+          isPending ? 'animate-spin' : 'group-hover:scale-110 transition-transform'
+        }`}
+      >
+        {isPending ? 'progress_activity' : 'clear_all'}
+      </span>
+      {isPending ? 'Processing...' : 'Clear History'}
     </button>
   )
 }

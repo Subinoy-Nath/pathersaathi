@@ -518,10 +518,12 @@ export default function ServerClient({
                   type="button"
                   disabled={savingControls}
                   onClick={() => saveControls()}
-                  className="button-gradient text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow-md hover:opacity-90 transition disabled:opacity-60 flex items-center justify-center gap-2"
+                  className="button-gradient text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow-md hover:opacity-90 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
-                  <span className="material-symbols-outlined text-[18px]">save</span>
-                  {savingControls ? 'Saving...' : 'Save All Controls'}
+                  <span className={`material-symbols-outlined text-[18px] ${savingControls ? 'animate-spin' : ''}`}>
+                    {savingControls ? 'progress_activity' : 'save'}
+                  </span>
+                  {savingControls ? 'Processing...' : 'Save All Controls'}
                 </button>
               </div>
 
@@ -544,13 +546,20 @@ export default function ServerClient({
                       type="button"
                       disabled={savingControls}
                       onClick={() => handleQuickToggle('ticket_booking_enabled', !ticketEnabled)}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs shrink-0 ${
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs shrink-0 flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed ${
                         ticketEnabled
                           ? 'bg-green-100 text-green-800 hover:bg-green-200'
                           : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
                       }`}
                     >
-                      {ticketEnabled ? 'Available (Click to Pause)' : 'Unavailable (Click to Enable)'}
+                      {savingControls && (
+                        <span className="material-symbols-outlined animate-spin text-[15px]">progress_activity</span>
+                      )}
+                      {savingControls
+                        ? 'Processing...'
+                        : ticketEnabled
+                        ? 'Available (Click to Pause)'
+                        : 'Unavailable (Click to Enable)'}
                     </button>
                   </div>
 
@@ -588,13 +597,18 @@ export default function ServerClient({
                       onClick={() =>
                         handleQuickToggle('whole_bus_booking_enabled', !wholeBusEnabled)
                       }
-                      className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs shrink-0 ${
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs shrink-0 flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed ${
                         wholeBusEnabled
                           ? 'bg-green-100 text-green-800 hover:bg-green-200'
                           : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
                       }`}
                     >
-                      {wholeBusEnabled
+                      {savingControls && (
+                        <span className="material-symbols-outlined animate-spin text-[15px]">progress_activity</span>
+                      )}
+                      {savingControls
+                        ? 'Processing...'
+                        : wholeBusEnabled
                         ? 'Available (Click to Pause)'
                         : 'Unavailable (Click to Enable)'}
                     </button>
@@ -647,13 +661,20 @@ export default function ServerClient({
                       type="button"
                       disabled={savingControls}
                       onClick={() => handleQuickToggle('maintenance_mode', !maintenanceMode)}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs shrink-0 ${
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs shrink-0 flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed ${
                         maintenanceMode
                           ? 'bg-red-600 text-white hover:bg-red-700'
                           : 'bg-[#e6e8e9] text-[#00342b] hover:bg-[#d8dbdc]'
                       }`}
                     >
-                      {maintenanceMode ? 'Maintenance ON (Turn Off)' : 'Turn Maintenance ON'}
+                      {savingControls && (
+                        <span className="material-symbols-outlined animate-spin text-[15px]">progress_activity</span>
+                      )}
+                      {savingControls
+                        ? 'Processing...'
+                        : maintenanceMode
+                        ? 'Maintenance ON (Turn Off)'
+                        : 'Turn Maintenance ON'}
                     </button>
                   </div>
 
@@ -705,13 +726,20 @@ export default function ServerClient({
                       onClick={() =>
                         handleQuickToggle('header_notice_enabled', !headerNoticeEnabled)
                       }
-                      className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs shrink-0 ${
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs shrink-0 flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed ${
                         headerNoticeEnabled
                           ? 'bg-[#00affe] text-[#003f5f] hover:opacity-90'
                           : 'bg-[#e6e8e9] text-[#3f4945] hover:bg-[#d8dbdc]'
                       }`}
                     >
-                      {headerNoticeEnabled ? 'Visible (Click to Hide)' : 'Hidden (Click to Show)'}
+                      {savingControls && (
+                        <span className="material-symbols-outlined animate-spin text-[15px]">progress_activity</span>
+                      )}
+                      {savingControls
+                        ? 'Processing...'
+                        : headerNoticeEnabled
+                        ? 'Visible (Click to Hide)'
+                        : 'Hidden (Click to Show)'}
                     </button>
                   </div>
 
@@ -914,9 +942,12 @@ export default function ServerClient({
                                       type="button"
                                       disabled={isBusy}
                                       onClick={() => handleStatusChange(op.id, 'verified')}
-                                      className="px-3 py-1.5 rounded-lg bg-green-600 text-white text-xs font-bold hover:bg-green-700 transition disabled:opacity-50"
+                                      className="px-3 py-1.5 rounded-lg bg-green-600 text-white text-xs font-bold hover:bg-green-700 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1"
                                     >
-                                      Verify
+                                      {isBusy && (
+                                        <span className="material-symbols-outlined animate-spin text-[14px]">progress_activity</span>
+                                      )}
+                                      {isBusy ? 'Processing...' : 'Verify'}
                                     </button>
                                   )}
                                   {op.verification_status !== 'suspended' && (
@@ -924,9 +955,12 @@ export default function ServerClient({
                                       type="button"
                                       disabled={isBusy}
                                       onClick={() => handleStatusChange(op.id, 'suspended')}
-                                      className="px-3 py-1.5 rounded-lg bg-red-100 text-red-700 text-xs font-bold hover:bg-red-200 transition disabled:opacity-50"
+                                      className="px-3 py-1.5 rounded-lg bg-red-100 text-red-700 text-xs font-bold hover:bg-red-200 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1"
                                     >
-                                      Suspend
+                                      {isBusy && (
+                                        <span className="material-symbols-outlined animate-spin text-[14px]">progress_activity</span>
+                                      )}
+                                      {isBusy ? 'Processing...' : 'Suspend'}
                                     </button>
                                   )}
                                   <button
@@ -1129,13 +1163,18 @@ export default function ServerClient({
                 <button
                   type="submit"
                   disabled={addingOperator}
-                  className="button-gradient text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow-md hover:opacity-90 transition disabled:opacity-60"
+                  className="button-gradient text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow-md hover:opacity-90 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
-                  {addingOperator
-                    ? 'Saving...'
-                    : addMode === 'create'
-                    ? 'Create Operator'
-                    : 'Promote to Operator'}
+                  {addingOperator ? (
+                    <>
+                      <span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
+                      Processing...
+                    </>
+                  ) : addMode === 'create' ? (
+                    'Create Operator'
+                  ) : (
+                    'Promote to Operator'
+                  )}
                 </button>
               </div>
             </form>
@@ -1203,13 +1242,33 @@ export default function ServerClient({
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="button-gradient text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow-md hover:opacity-90 transition disabled:opacity-60"
+                  className="button-gradient text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow-md hover:opacity-90 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
-                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                  {savingEdit ? (
+                    <>
+                      <span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
+                      Processing...
+                    </>
+                  ) : (
+                    'Save Changes'
+                  )}
                 </button>
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {(savingControls || addingOperator || savingEdit || statusActionId !== null) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-[120] bg-[#00342b] text-white px-4 py-2.5 rounded-full shadow-2xl border border-[#00affe]/40 flex items-center gap-2 text-xs font-bold"
+        >
+          <span className="material-symbols-outlined animate-spin text-[18px] text-[#00affe]">
+            progress_activity
+          </span>
+          <span>Processing request...</span>
         </div>
       )}
     </div>

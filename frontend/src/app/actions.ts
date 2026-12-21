@@ -7,7 +7,13 @@ import { getPlatformSettings } from '@/lib/platformSettings'
 import { getCachedAuthSession } from '@/lib/authServer'
 import { getCachedTodaySchedulesRaw, fetchTodaySchedulesFresh } from '@/lib/cachedPublicData'
 import { sortSchedulesByRealtime } from '@/lib/scheduleSorting'
-import { validateSelectedSeatNumbers } from '@/lib/busSeatLayout'
+import {
+  CustomBusSeatLayout,
+  customToBusSeatLayout,
+  getAllSeatNumbersFromLayout,
+  normalizeCustomSeatLayout,
+  validateSelectedSeatNumbers,
+} from '@/lib/busSeatLayout'
 import { getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
 import { isValidIntInRange, isValidIsoDate, isValidUuid, sanitizePlainText } from '@/lib/inputValidation'
 
@@ -226,6 +232,7 @@ export async function getScheduleSeatMap(scheduleId: string): Promise<{
   totalSeats?: number
   availableSeats?: number
   occupiedSeats?: number[]
+  customLayout?: CustomBusSeatLayout | null
   warning?: string
   error?: string
 }> {
@@ -236,7 +243,7 @@ export async function getScheduleSeatMap(scheduleId: string): Promise<{
   const supabase = await createClient()
   const { data: schedule, error: scheduleError } = await supabase
     .from('schedules')
-    .select('id, total_seats, available_seats, status, vehicles(capacity_seats)')
+    .select('id, total_seats, available_seats, status, vehicles(capacity_seats, seat_layout)')
     .eq('id', scheduleId)
     .is('deleted_at', null)
     .single()
@@ -245,8 +252,14 @@ export async function getScheduleSeatMap(scheduleId: string): Promise<{
     return { success: false, error: 'Schedule not found.' }
   }
 
-  const vehicleInfo = schedule.vehicles as { capacity_seats?: number } | null
-  const totalSeats = schedule.total_seats || vehicleInfo?.capacity_seats || 30
+  const vehicleInfo = schedule.vehicles as {
+    capacity_seats?: number
+    seat_layout?: unknown
+  } | null
+  const customLayout = normalizeCustomSeatLayout(vehicleInfo?.seat_layout)
+  const totalSeats = customLayout
+    ? getAllSeatNumbersFromLayout(customToBusSeatLayout(customLayout)).length
+    : schedule.total_seats || vehicleInfo?.capacity_seats || 30
 
   const { data: occupiedData, error: occupiedError } = await supabase.rpc(
     'get_occupied_seats',
@@ -260,6 +273,7 @@ export async function getScheduleSeatMap(scheduleId: string): Promise<{
       totalSeats,
       availableSeats: schedule.available_seats,
       occupiedSeats: [],
+      customLayout,
       warning:
         'Live seat availability could not be synced right now. Please refresh or try again shortly.',
     }
@@ -270,6 +284,7 @@ export async function getScheduleSeatMap(scheduleId: string): Promise<{
     totalSeats,
     availableSeats: schedule.available_seats,
     occupiedSeats: Array.isArray(occupiedData) ? occupiedData : [],
+    customLayout,
   }
 }
 
@@ -312,7 +327,7 @@ export async function createTicketBooking(formData: FormData) {
   // 4. Verify schedule is valid and available
   const { data: schedule, error: scheduleError } = await supabase
     .from('schedules')
-    .select('id, total_seats, available_seats, vehicles(owner_id, users(whatsapp_number))')
+    .select('id, total_seats, available_seats, vehicles(owner_id, seat_layout, users(whatsapp_number))')
     .eq('id', scheduleId)
     .eq('status', 'scheduled')
     .is('deleted_at', null)
@@ -323,7 +338,10 @@ export async function createTicketBooking(formData: FormData) {
   }
 
   const bookingReference = generateBookingReference()
-  const vehicleData = schedule.vehicles as { users?: { whatsapp_number?: string } | null } | null | undefined
+  const vehicleData = schedule.vehicles as {
+    seat_layout?: unknown
+    users?: { whatsapp_number?: string } | null
+  } | null | undefined
   const operatorData = vehicleData?.users
   const whatsapp = operatorData?.whatsapp_number || '+916002089037'
 
@@ -336,7 +354,15 @@ export async function createTicketBooking(formData: FormData) {
       return { success: false, error: 'Invalid seat selection payload.' }
     }
 
-    const validation = validateSelectedSeatNumbers(parsedSeatNumbers, schedule.total_seats)
+    const customLayout = normalizeCustomSeatLayout(vehicleData?.seat_layout)
+    const allowedSeatSet = customLayout
+      ? new Set(getAllSeatNumbersFromLayout(customToBusSeatLayout(customLayout)))
+      : undefined
+    const validation = validateSelectedSeatNumbers(
+      parsedSeatNumbers,
+      schedule.total_seats,
+      allowedSeatSet
+    )
     if (!validation.valid) {
       return { success: false, error: validation.error || 'Invalid seat numbers selected.' }
     }

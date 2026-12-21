@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { updateBookingStatus } from '@/app/operator/actions'
 import { toast } from 'sonner'
@@ -19,34 +19,41 @@ export default function BookingActionButtons({ bookingId, currentStatus, custome
   const [cancelReason, setCancelReason] = useState('')
   const [rejectReason, setRejectReason] = useState('')
   const [showRejectInput, setShowRejectInput] = useState(false)
+  const inFlightRef = useRef(false)
 
   const handleAction = (status: 'approved' | 'rejected' | 'cancelled', reason?: string) => {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
     startTransition(async () => {
-      const result = await updateBookingStatus(bookingId, status, reason)
-      if (result.error) {
-        toast.error(result.error)
-      } else {
-        toast.success(`Booking ${status} successfully`)
-        setShowCancelForm(false)
-        setShowRejectInput(false)
-        setCancelReason('')
-        setRejectReason('')
-        router.refresh()
+      try {
+        const result = await updateBookingStatus(bookingId, status, reason)
+        if (result.error) {
+          toast.error(result.error)
+        } else {
+          toast.success(`Booking ${status} successfully`)
+          setShowCancelForm(false)
+          setShowRejectInput(false)
+          setCancelReason('')
+          setRejectReason('')
+          router.refresh()
 
-        // Trigger WhatsApp confirmation if approved and phone exists
-        if (status === 'approved' && customerPhone) {
-          // Clean phone number (remove non-digits)
-          const cleanPhone = customerPhone.replace(/\D/g, '')
-          // Ensure it has country code, default to India if 10 digits
-          const finalPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone
-          
-          const message = encodeURIComponent(
-            `Hello! Your booking with Pather Saathi (Ref: ${bookingReference || bookingId}) has been CONFIRMED. Thank you for choosing us for your journey!`
-          )
-          
-          // Open WhatsApp in a new tab
-          window.open(`https://wa.me/${finalPhone}?text=${message}`, '_blank')
+          // Trigger WhatsApp confirmation if approved and phone exists
+          if (status === 'approved' && customerPhone) {
+            // Clean phone number (remove non-digits)
+            const cleanPhone = customerPhone.replace(/\D/g, '')
+            // Ensure it has country code, default to India if 10 digits
+            const finalPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone
+            
+            const message = encodeURIComponent(
+              `Hello! Your booking with Pather Saathi (Ref: ${bookingReference || bookingId}) has been CONFIRMED. Thank you for choosing us for your journey!`
+            )
+            
+            // Open WhatsApp in a new tab
+            window.open(`https://wa.me/${finalPhone}?text=${message}`, '_blank')
+          }
         }
+      } finally {
+        inFlightRef.current = false
       }
     })
   }
@@ -63,7 +70,7 @@ export default function BookingActionButtons({ bookingId, currentStatus, custome
           {isPending ? (
             <>
               <span className="material-symbols-outlined animate-spin text-[14px]">progress_activity</span>
-              ...
+              Processing...
             </>
           ) : 'Approve'}
         </button>

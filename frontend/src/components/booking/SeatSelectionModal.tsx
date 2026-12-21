@@ -1,10 +1,10 @@
 'use client'
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { createClient } from '@/utils/supabase/client'
 import { createTicketBooking, getScheduleSeatMap } from '@/app/actions'
-import { formatSeatNumbers } from '@/lib/busSeatLayout'
+import { CustomBusSeatLayout, formatSeatNumbers } from '@/lib/busSeatLayout'
 import BusSeatMap from './BusSeatMap'
 
 export interface SeatModalSchedule {
@@ -53,11 +53,13 @@ export default function SeatSelectionModal({
   const [totalSeats, setTotalSeats] = useState<number>(schedule.total_seats)
   const [availableSeats, setAvailableSeats] = useState<number>(schedule.available_seats)
   const [occupiedSeats, setOccupiedSeats] = useState<number[]>([])
+  const [customLayout, setCustomLayout] = useState<CustomBusSeatLayout | null>(null)
   const [selectedSeats, setSelectedSeats] = useState<number[]>([])
   const [loading, setLoading] = useState<boolean>(true)
   const [submitting, setSubmitting] = useState<boolean>(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [migrationWarning, setMigrationWarning] = useState<string | null>(null)
+  const submittingRef = useRef<boolean>(false)
 
   const refreshSeatMap = useCallback(
     async () => {
@@ -71,6 +73,7 @@ export default function SeatSelectionModal({
         setTotalSeats(res.totalSeats || schedule.total_seats)
         setAvailableSeats(res.availableSeats ?? schedule.available_seats)
         setOccupiedSeats(occupied)
+        setCustomLayout(res.customLayout || null)
         setMigrationWarning(res.warning || null)
 
         const soldSet = new Set(occupied)
@@ -160,11 +163,13 @@ export default function SeatSelectionModal({
   }
 
   const handleConfirmBooking = async () => {
+    if (submittingRef.current) return
     if (selectedSeats.length === 0) {
       setErrorMsg('Please tap at least one available seat on the bus layout.')
       return
     }
 
+    submittingRef.current = true
     setSubmitting(true)
     setErrorMsg(null)
 
@@ -211,6 +216,7 @@ export default function SeatSelectionModal({
     } catch {
       setErrorMsg('An unexpected error occurred. Please try again.')
     } finally {
+      submittingRef.current = false
       setSubmitting(false)
     }
   }
@@ -238,7 +244,24 @@ export default function SeatSelectionModal({
         if (e.target === e.currentTarget && !submitting) onClose()
       }}
     >
-      <div className="w-full sm:max-w-lg max-h-[92vh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-white/60 flex flex-col overflow-hidden">
+      <div className="relative w-full sm:max-w-lg max-h-[92vh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-white/60 flex flex-col overflow-hidden">
+        {submitting && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute inset-0 z-30 bg-white/80 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-6 text-center"
+          >
+            <span className="animate-spin material-symbols-outlined text-4xl text-[#004d40]">
+              progress_activity
+            </span>
+            <p className="text-base font-extrabold text-[#00342b]">
+              Processing your request...
+            </p>
+            <p className="text-xs font-medium text-[#3f4945] max-w-xs">
+              Please wait and do not click again or close this window while we reserve your seat{selectedSeats.length === 1 ? '' : 's'}.
+            </p>
+          </div>
+        )}
         {/* Header */}
         <div className="px-5 py-4 bg-gradient-to-r from-[#00342b] to-[#004d40] text-white flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -321,6 +344,7 @@ export default function SeatSelectionModal({
           ) : (
             <BusSeatMap
               totalSeats={totalSeats}
+              customLayout={customLayout}
               occupiedSeats={occupiedSeats}
               selectedSeats={selectedSeats}
               onToggleSeat={handleToggleSeat}
@@ -370,7 +394,7 @@ export default function SeatSelectionModal({
                   <span className="animate-spin material-symbols-outlined text-[18px]">
                     progress_activity
                   </span>
-                  <span>Reserving seats...</span>
+                  <span>Processing...</span>
                 </>
               ) : (
                 <>

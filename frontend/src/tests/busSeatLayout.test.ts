@@ -5,6 +5,10 @@ import {
   getAllSeatNumbersFromLayout,
   validateSelectedSeatNumbers,
   formatSeatNumbers,
+  defaultToCustomLayout,
+  validateCustomSeatLayout,
+  customToBusSeatLayout,
+  autoNumberCustomLayout,
 } from '../lib/busSeatLayout'
 
 describe('generateBusSeatLayout', () => {
@@ -100,5 +104,53 @@ describe('validateSelectedSeatNumbers', () => {
   it('formats seat numbers cleanly', () => {
     assert.equal(formatSeatNumbers([12, 6, 13]), '6, 12, 13')
     assert.equal(formatSeatNumbers(null), '—')
+  })
+})
+
+describe('customBusSeatLayout', () => {
+  it('converts default layout to editable table and validates cleanly', () => {
+    const custom = defaultToCustomLayout(30)
+    const validated = validateCustomSeatLayout(custom)
+    assert.equal(validated.valid, true)
+    assert.equal(validated.seatCount, 30)
+    assert.equal(validated.maxSeatNumber, 30)
+    assert.equal(custom.door_position, 'front_left')
+    assert.equal(custom.driver_position, 'front_right')
+  })
+
+  it('rejects duplicate seat numbers and same-side door/driver', () => {
+    const dup = {
+      version: 1,
+      door_position: 'front_left',
+      driver_position: 'front_right',
+      rows: [{ kind: 'standard', cells: [1, 2, 2, 4] }],
+    }
+    const dupRes = validateCustomSeatLayout(dup)
+    assert.equal(dupRes.valid, false)
+    assert.deepEqual(dupRes.duplicateSeats, [2])
+
+    const sameSide = {
+      version: 1,
+      door_position: 'front_left',
+      driver_position: 'front_left',
+      rows: [{ kind: 'standard', cells: [1, 2, 3, 4] }],
+    }
+    assert.equal(validateCustomSeatLayout(sameSide).valid, false)
+  })
+
+  it('auto-numbers occupied cells and converts to renderable layout', () => {
+    const custom = autoNumberCustomLayout({
+      version: 1,
+      door_position: 'front_right',
+      driver_position: 'front_left',
+      rows: [
+        { kind: 'standard', cells: [null, 9, 12, 15] },
+        { kind: 'last_row', cells: [20, 21, 22, 23, 24] },
+      ],
+    })
+    const renderable = customToBusSeatLayout(custom)
+    assert.equal(renderable.doorPosition, 'front_right')
+    assert.equal(renderable.driverPosition, 'front_left')
+    assert.deepEqual(getAllSeatNumbersFromLayout(renderable), [1, 2, 3, 4, 5, 6, 7, 8])
   })
 })

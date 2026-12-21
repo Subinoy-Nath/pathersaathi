@@ -22,6 +22,8 @@ import {
 import Image from 'next/image'
 import Link from 'next/link'
 import { resolveStaticImage } from '@/lib/staticAssets'
+import SeatLayoutEditor from '@/components/operator/SeatLayoutEditor'
+import EditVehicleModal from '@/components/operator/EditVehicleModal'
 
 export type DriverUser = {
   id: string
@@ -101,6 +103,10 @@ export default function FleetClient({
   const [showVehicleForm, setShowVehicleForm] = useState(false)
   const [showAddDriverForm, setShowAddDriverForm] = useState(false)
   const [allottingVehicleId, setAllottingVehicleId] = useState<string | null>(null)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [editingLayoutVehicle, setEditingLayoutVehicle] = useState<any | null>(null)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [editingDetailsVehicle, setEditingDetailsVehicle] = useState<any | null>(null)
   const [showRouteForm, setShowRouteForm] = useState(false)
   const [showSingleScheduleForm, setShowSingleScheduleForm] = useState(false)
   const [showTemplateModal, setShowTemplateModal] = useState(false)
@@ -647,10 +653,12 @@ export default function FleetClient({
               <button
                 onClick={handleTriggerRolling}
                 disabled={loading}
-                className="bg-[#00342b] text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-[#065043] transition shrink-0 flex items-center gap-1.5"
+                className="bg-[#00342b] text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-[#065043] transition shrink-0 flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <span className="material-symbols-outlined text-[16px]">play_circle</span>
-                Materialize Runs Now
+                <span className={`material-symbols-outlined text-[16px] ${loading ? 'animate-spin' : ''}`}>
+                  {loading ? 'progress_activity' : 'play_circle'}
+                </span>
+                {loading ? 'Processing...' : 'Materialize Runs Now'}
               </button>
             </div>
 
@@ -830,25 +838,27 @@ export default function FleetClient({
                         <button
                           onClick={() => handleToggleTemplate(t.id, isPaused)}
                           disabled={loading}
-                          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed ${
                             isPaused
                               ? 'bg-[#00affe] text-white hover:bg-[#009ae0] shadow-sm'
                               : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
                           }`}
                         >
-                          <span className="material-symbols-outlined text-[16px]">
-                            {isPaused ? 'play_arrow' : 'pause'}
+                          <span className={`material-symbols-outlined text-[16px] ${loading ? 'animate-spin' : ''}`}>
+                            {loading ? 'progress_activity' : isPaused ? 'play_arrow' : 'pause'}
                           </span>
-                          {isPaused ? 'Resume Template' : 'Pause Template'}
+                          {loading ? 'Processing...' : isPaused ? 'Resume Template' : 'Pause Template'}
                         </button>
 
                         <button
                           onClick={() => handleDeleteTemplate(t.id)}
                           disabled={loading}
-                          className="text-red-600 hover:text-red-800 p-2 rounded-lg hover:bg-red-50 transition text-xs font-bold flex items-center gap-1"
+                          className="text-red-600 hover:text-red-800 p-2 rounded-lg hover:bg-red-50 transition text-xs font-bold flex items-center gap-1 disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                          <span className="material-symbols-outlined text-[18px]">delete</span>
-                          Delete
+                          <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                            {loading ? 'progress_activity' : 'delete'}
+                          </span>
+                          {loading ? 'Deleting...' : 'Delete'}
                         </button>
                       </div>
                     </div>
@@ -987,9 +997,16 @@ export default function FleetClient({
                   <button
                     type="submit"
                     disabled={loading || !singleSchedRouteId || stationTimes.some(s => !s.time)}
-                    className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                    className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                   >
-                    {loading ? 'Saving...' : 'Create Departure'}
+                    {loading ? (
+                      <>
+                        <span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
+                        Processing...
+                      </>
+                    ) : (
+                      'Create Departure'
+                    )}
                   </button>
                 </div>
               </form>
@@ -1247,11 +1264,13 @@ export default function FleetClient({
                                   <button
                                     onClick={() => handleResumeSchedule(s.id)}
                                     disabled={loading}
-                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-green-100 text-green-800 hover:bg-green-200 border border-green-300 transition flex items-center gap-1 shadow-xs whitespace-nowrap"
+                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-green-100 text-green-800 hover:bg-green-200 border border-green-300 transition flex items-center gap-1 shadow-xs whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
                                     title="Resume this departure and clear alerts"
                                   >
-                                    <span className="material-symbols-outlined text-[15px]">play_arrow</span>
-                                    Resume
+                                    <span className={`material-symbols-outlined text-[15px] ${loading ? 'animate-spin' : ''}`}>
+                                      {loading ? 'progress_activity' : 'play_arrow'}
+                                    </span>
+                                    {loading ? 'Processing...' : 'Resume'}
                                   </button>
                                 )}
 
@@ -1269,10 +1288,12 @@ export default function FleetClient({
                                   <button
                                     onClick={() => handleDeleteSchedule(s.id)}
                                     disabled={loading}
-                                    className="p-1.5 rounded-lg text-xs font-bold text-red-600 hover:bg-red-50 hover:text-red-700 border border-red-200 transition flex items-center gap-1 shrink-0"
+                                    className="p-1.5 rounded-lg text-xs font-bold text-red-600 hover:bg-red-50 hover:text-red-700 border border-red-200 transition flex items-center gap-1 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
                                     title="Delete/Clear this single scheduled departure"
                                   >
-                                    <span className="material-symbols-outlined text-[15px]">delete</span>
+                                    <span className={`material-symbols-outlined text-[15px] ${loading ? 'animate-spin' : ''}`}>
+                                      {loading ? 'progress_activity' : 'delete'}
+                                    </span>
                                   </button>
                                 )}
 
@@ -1381,8 +1402,15 @@ export default function FleetClient({
             </div>
             <div className="flex justify-end pt-2 border-t border-[#bfc9c4]/30">
               <button type="submit" disabled={loading}
-                className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-50">
-                {loading ? 'Saving...' : 'Save Driver'}
+                className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2">
+                {loading ? (
+                  <>
+                    <span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
+                    Processing...
+                  </>
+                ) : (
+                  'Save Driver'
+                )}
               </button>
             </div>
           </form>
@@ -1433,8 +1461,15 @@ export default function FleetClient({
             <input type="hidden" name="is_active" value="true" />
             <div className="flex justify-end pt-4 border-t border-[#bfc9c4]/30">
               <button type="submit" disabled={loading}
-                className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-50 flex items-center justify-center gap-2">
-                {loading ? 'Saving...' : 'Add Vehicle'}
+                className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2">
+                {loading ? (
+                  <>
+                    <span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
+                    Processing...
+                  </>
+                ) : (
+                  'Add Vehicle'
+                )}
               </button>
             </div>
           </form>
@@ -1509,6 +1544,28 @@ export default function FleetClient({
                         </option>
                       ))}
                     </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingDetailsVehicle(v)}
+                      className="py-2 px-3 rounded-xl bg-white hover:bg-gray-50 border border-[#bfc9c4]/60 text-[#00342b] text-xs font-bold transition flex items-center justify-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-[16px] text-[#006493]">
+                        edit
+                      </span>
+                      Edit Bus
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingLayoutVehicle(v)}
+                      className="py-2 px-3 rounded-xl bg-[#f0f9f6] hover:bg-[#e2f1ec] border border-[#004d40]/20 text-[#00342b] text-xs font-bold transition flex items-center justify-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-[16px] text-[#004d40]">
+                        event_seat
+                      </span>
+                      {v.seat_layout ? 'Layout (Custom)' : 'Seat Layout'}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1641,8 +1698,15 @@ export default function FleetClient({
 
             <div className="flex justify-end pt-4 border-t border-[#bfc9c4]/30">
               <button type="submit" disabled={loading}
-                className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-50 flex items-center justify-center gap-2">
-                {loading ? 'Saving...' : 'Create Route'}
+                className="bg-[#00342b] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#065043] transition-colors disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2">
+                {loading ? (
+                  <>
+                    <span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
+                    Processing...
+                  </>
+                ) : (
+                  'Create Route'
+                )}
               </button>
             </div>
           </form>
@@ -1833,9 +1897,11 @@ export default function FleetClient({
                             type="button"
                             onClick={handleSaveEditingStops}
                             disabled={loading}
-                            className="px-6 py-2 rounded-xl text-sm font-bold bg-[#00342b] text-white hover:bg-[#065043] transition disabled:opacity-50 flex items-center gap-2"
+                            className="px-6 py-2 rounded-xl text-sm font-bold bg-[#00342b] text-white hover:bg-[#065043] transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
                           >
-                            {loading ? 'Saving...' : (
+                            {loading ? (
+                              <><span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span> Processing...</>
+                            ) : (
                               <><span className="material-symbols-outlined text-[18px]">save</span> Save Stops</>
                             )}
                           </button>
@@ -2121,9 +2187,11 @@ export default function FleetClient({
                 <button
                   type="submit"
                   disabled={loading}
-                  className="bg-gradient-to-r from-[#00342b] to-[#004d40] text-white px-8 py-3 rounded-xl font-bold hover:shadow-lg transition disabled:opacity-50 flex items-center gap-2"
+                  className="bg-gradient-to-r from-[#00342b] to-[#004d40] text-white px-8 py-3 rounded-xl font-bold hover:shadow-lg transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
                 >
-                  <span className="material-symbols-outlined text-[18px]">autorenew</span>
+                  <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                    {loading ? 'progress_activity' : 'autorenew'}
+                  </span>
                   {loading ? 'Saving & Materializing...' : 'Save & Materialize Runs'}
                 </button>
               </div>
@@ -2238,14 +2306,51 @@ export default function FleetClient({
                   type="button"
                   onClick={handlePauseScheduleConfirm}
                   disabled={loading}
-                  className="bg-amber-600 hover:bg-amber-700 text-white px-8 py-3 rounded-xl font-bold shadow-md transition disabled:opacity-50 flex items-center gap-2"
+                  className="bg-amber-600 hover:bg-amber-700 text-white px-8 py-3 rounded-xl font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
                 >
-                  <span className="material-symbols-outlined text-[18px]">pause_circle</span>
+                  <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                    {loading ? 'progress_activity' : 'pause_circle'}
+                  </span>
                   {loading ? 'Pausing...' : 'Confirm Pause & Broadcast'}
                 </button>
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {editingDetailsVehicle && (
+        <EditVehicleModal
+          vehicle={editingDetailsVehicle}
+          onClose={() => setEditingDetailsVehicle(null)}
+          onSaved={() => {
+            setEditingDetailsVehicle(null)
+            router.refresh()
+          }}
+        />
+      )}
+
+      {editingLayoutVehicle && (
+        <SeatLayoutEditor
+          vehicle={editingLayoutVehicle}
+          onClose={() => setEditingLayoutVehicle(null)}
+          onSaved={() => {
+            setEditingLayoutVehicle(null)
+            router.refresh()
+          }}
+        />
+      )}
+
+      {(loading || allottingVehicleId !== null) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-[120] bg-[#00342b] text-white px-4 py-2.5 rounded-full shadow-2xl border border-[#00affe]/40 flex items-center gap-2 text-xs font-bold"
+        >
+          <span className="material-symbols-outlined animate-spin text-[18px] text-[#00affe]">
+            progress_activity
+          </span>
+          <span>Processing request...</span>
         </div>
       )}
     </div>

@@ -132,6 +132,8 @@ export default function HomeClient({
 
   const busesRef = useRef<HTMLElement | null>(null);
   const heroCardRef = useRef<HTMLDivElement | null>(null);
+  const searchInFlightRef = useRef(false);
+  const busInFlightRef = useRef(false);
   const [parent] = useAutoAnimate();
 
   useEffect(() => {
@@ -235,7 +237,7 @@ export default function HomeClient({
   };
 
   const toggleBusSelection = (busId: string) => {
-    if (!platformSettings.whole_bus_booking_enabled) return;
+    if (!platformSettings.whole_bus_booking_enabled || busInFlightRef.current) return;
 
     setSelectedBuses((prev) =>
       prev.includes(busId)
@@ -252,6 +254,7 @@ export default function HomeClient({
   };
 
   const handleSearch = async (formData: FormData) => {
+    if (searchInFlightRef.current) return;
     const pickup = ((formData.get('pickup') as string) || pickupId).trim();
     const destination = ((formData.get('destination') as string) || destinationId).trim();
     const travelDate = formData.get('travelDate') as string;
@@ -275,21 +278,28 @@ export default function HomeClient({
       return;
     }
 
+    searchInFlightRef.current = true;
     setLocationError(null);
     setSearchLoading(true);
     setTicketResult(null);
 
     setSearchParams({ seats: seatsStr || '1', travelDate });
 
-    const result = await searchSchedules(pickup, destination, travelDate, seats);
-    
-    if (result.success && result.schedules) {
-      setAvailableSchedules(result.schedules);
-      setSearchStep(1);
-    } else {
-      setTicketResult({ success: false, error: result.error || 'Failed to search buses.' });
+    try {
+      const result = await searchSchedules(pickup, destination, travelDate, seats);
+
+      if (result.success && result.schedules) {
+        setAvailableSchedules(result.schedules);
+        setSearchStep(1);
+      } else {
+        setTicketResult({ success: false, error: result.error || 'Failed to search buses.' });
+      }
+    } catch {
+      setTicketResult({ success: false, error: 'Unable to search buses right now. Please try again.' });
+    } finally {
+      searchInFlightRef.current = false;
+      setSearchLoading(false);
     }
-    setSearchLoading(false);
   };
 
   const handleSeatBooked = (result: BookingResult) => {
@@ -298,10 +308,12 @@ export default function HomeClient({
   };
 
   const handleWholeVehicleBooking = async (formData: FormData) => {
+    if (busInFlightRef.current) return;
     if (selectedBuses.length === 0) {
       setBusResult({ success: false, error: 'Please select at least one bus.' });
       return;
     }
+    busInFlightRef.current = true;
     setBusLoading(true);
     setBusResult(null);
     formData.set('vehicleIds', JSON.stringify(selectedBuses));
@@ -314,8 +326,10 @@ export default function HomeClient({
     } catch (e) {
       console.error('Error in createWholeVehicleBooking:', e);
       setBusResult({ success: false, error: 'An unexpected error occurred.' });
+    } finally {
+      busInFlightRef.current = false;
+      setBusLoading(false);
     }
-    setBusLoading(false);
   };
 
   return (
@@ -996,17 +1010,20 @@ export default function HomeClient({
             <div className={`fixed bottom-0 left-0 w-full bg-white shadow-[0_-10px_40px_-15px_rgba(0,0,0,0.15)] border-t border-gray-100 p-4 md:p-6 z-[100] flex justify-between items-center transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${selectedBuses.length > 0 && platformSettings.whole_bus_booking_enabled ? 'translate-y-0' : 'translate-y-full'}`}>
               <div className="max-w-7xl mx-auto w-full flex justify-between items-center">
                 <p className="text-sm md:text-base font-semibold text-[#3f4945]">
-                  {selectedBuses.length} bus{selectedBuses.length > 1 ? 'es' : ''} selected
+                  {busLoading
+                    ? 'Processing your request — please wait...'
+                    : `${selectedBuses.length} bus${selectedBuses.length > 1 ? 'es' : ''} selected`}
                 </p>
                 <button
                   type="submit"
                   disabled={busLoading || selectedBuses.length === 0}
-                  className="button-gradient text-white px-6 py-3 md:px-10 md:py-4 rounded-xl font-bold hover:opacity-90 transition shadow-xl flex items-center justify-center gap-2 text-sm md:text-base hover:scale-105 active:scale-95"
+                  aria-busy={busLoading || undefined}
+                  className="button-gradient text-white px-6 py-3 md:px-10 md:py-4 rounded-xl font-bold hover:opacity-90 transition shadow-xl flex items-center justify-center gap-2 text-sm md:text-base hover:scale-105 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:scale-100 disabled:active:scale-100"
                 >
                   {busLoading ? (
                     <>
                       <span className="material-symbols-outlined animate-spin text-sm">progress_activity</span>
-                      Booking...
+                      Processing Request...
                     </>
                   ) : (
                     'Request Charter'
@@ -1016,7 +1033,7 @@ export default function HomeClient({
             </div>
           </div>
 
-          <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 pb-32 ${!platformSettings.whole_bus_booking_enabled ? 'opacity-60 pointer-events-none' : ''}`}>
+          <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 pb-32 ${!platformSettings.whole_bus_booking_enabled || busLoading ? 'opacity-60 pointer-events-none' : ''}`}>
             {sortedVehicles.map((bus, busIdx) => {
               const selected = platformSettings.whole_bus_booking_enabled && selectedBuses.includes(bus.id);
               return (

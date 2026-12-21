@@ -5,24 +5,43 @@
 
 ---
 
-# December 21, 2026 — Simplified Live Tracking Map, Strict Driver Bus Allotment & Background GPS Resilience
+# December 21, 2026 — Simplified Live Map, Background GPS, Universal Loading States, Custom Seat Layouts & Bus Photo Uploads
 
 **Date**: December 21, 2026 (2026-12-21)  
 **Author**: Subinoy Nath  
-**Milestone**: Customer + Bus Live Map, Allotted-Bus-Only Driver Console & Background Location Recovery  
+**Milestone**: Customer + Bus Live Map, Allotted-Bus-Only Driver Console, Universal Processing Indicators, Operator Seat Layout Editor & Bus Editing with Photo Upload  
 **Files Modified**:
+- `supabase/migrations/20261221000001_vehicle_custom_seat_layout.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261221000002_vehicle_images_bucket.sql` (new, applied to remote Supabase)
+- `frontend/next.config.ts`
+- `frontend/src/types/database.types.ts`
+- `frontend/src/lib/busSeatLayout.ts`
+- `frontend/src/tests/busSeatLayout.test.ts`
+- `frontend/src/components/operator/SeatLayoutEditor.tsx` (new)
+- `frontend/src/components/operator/EditVehicleModal.tsx` (new)
+- `frontend/src/components/booking/BusSeatMap.tsx`
+- `frontend/src/components/booking/SeatSelectionModal.tsx`
 - `frontend/src/components/map/LeafletMapInner.tsx`
+- `frontend/src/components/BookingActionButtons.tsx`
+- `frontend/src/components/ClearHistoryButton.tsx`
+- `frontend/src/components/CustomerCancelButton.tsx`
+- `frontend/src/components/Navbar.tsx`
 - `frontend/src/app/bookings/track/[scheduleId]/page.tsx`
 - `frontend/src/app/globals.css`
+- `frontend/src/app/HomeClient.tsx`
+- `frontend/src/app/actions.ts`
 - `frontend/src/app/driver/page.tsx`
 - `frontend/src/app/driver/trip/[scheduleId]/page.tsx`
+- `frontend/src/app/operator/fleet/FleetClient.tsx`
 - `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/app/server/ServerClient.tsx`
 - `frontend/src/hooks/useDriverLocation.ts`
+- `frontend/src/hooks/useScreenWakeLock.ts`
 - `frontend/public/manifest.json` (new)
 - `frontend/src/app/layout.tsx`
 
 ## Overview
-Simplified the passenger live tracking map to display only the live bus pointer and the customer's live location pointer (removing pickup/destination pins and route lines), restricted the driver console strictly to the driver's currently allotted bus(es), and hardened driver phone GPS tracking for tab switches, brief backgrounding, offline buffering, and home-screen PWA installation.
+Simplified the passenger live tracking map to display only the live bus pointer and customer's live location pointer, restricted the driver console strictly to allotted bus(es), hardened background phone GPS tracking with a PWA manifest, added animated loading spinners and synchronous double-submit locks across all four user roles, launched a table-based custom seat layout editor for operators, and enabled operators to edit bus details and upload photos with a 3:2 frame preview and strict validation.
 
 ## 1. Customer & Bus Live Map (No Route Highlighting)
 - **Map Overhaul** (`frontend/src/components/map/LeafletMapInner.tsx`, `frontend/src/app/globals.css`, `frontend/src/app/bookings/track/[scheduleId]/page.tsx`):
@@ -46,7 +65,35 @@ Simplified the passenger live tracking map to display only the live bus pointer 
   - Enabled `useScreenWakeLock()` directly in the Driver Cockpit with automatic resume for active allotted `in_transit` trips.
   - Added Web App Manifest (`standalone` display mode starting at `/driver`) so drivers can install the console to their phone home screen.
 
-## 4. Verification
+## 4. Universal Loading Spinners & Double-Submit Protection Across All Roles
+- **Customer & Booking Flows** (`SeatSelectionModal.tsx`, `HomeClient.tsx`, `CustomerCancelButton.tsx`):
+  - Added synchronous `useRef` in-flight guards to block same-tick double clicks, full-modal **Processing your request...** overlay on seat confirmation, locked charter grid while submitting, and clean `aria-busy={busLoading || undefined}` attribute handling.
+- **Operator & Fleet Cockpit** (`FleetClient.tsx`, `BookingActionButtons.tsx`, `ClearHistoryButton.tsx`):
+  - Added spinning `progress_activity` icons and disabled **Processing...** states across all 12 fleet actions, approval/rejection/cancel buttons, history clear, plus a floating bottom-right **`Processing request...`** spinner pill.
+- **Driver, Server & Shared Auth** (`driver/page.tsx`, `driver/trip/[scheduleId]/page.tsx`, `ServerClient.tsx`, `Navbar.tsx`, `useScreenWakeLock.ts`):
+  - Added spinners & disabled locks on Driver **Share Live GPS**, **Logout**, and **Break/Traffic Delay** broadcasts; Server quick-toggles, operator **Verify/Suspend**, **Save All Controls**, create/edit modals, and floating pill; Navbar desktop/mobile **Logout**; and guarded `useScreenWakeLock` when `document.visibilityState !== 'visible'`.
+
+## 5. Operator Table-Based Custom Seat Layout Editor
+- **Database Migration** (`supabase/migrations/20261221000001_vehicle_custom_seat_layout.sql`, applied live):
+  - Added nullable `vehicles.seat_layout JSONB` (default `2×2 + 5-seat rear` generator preserved when `NULL`) and synced `database.types.ts`.
+- **Layout Engine & Editor** (`busSeatLayout.ts`, `busSeatLayout.test.ts`, `SeatLayoutEditor.tsx`, `operator/fleet/actions.ts`, `FleetClient.tsx`):
+  - Added **Front Cabin** table (Entry Door / Driver Seat placement, one-click swap) and **Row-by-Row Seat Arrangement** table (`2×2` / `5 Bench` toggle, move up/down, add/delete rows, blank gaps, duplicate highlighting, **Auto-Number 1..N**, **Reset Default**, and live `<BusSeatMap />` preview).
+  - Added `updateVehicleSeatLayout()` verifying ownership, validating unique positive integers, saving `seat_layout`, and syncing `capacity_seats`.
+- **Passenger Booking Sync** (`BusSeatMap.tsx`, `SeatSelectionModal.tsx`, `actions.ts`):
+  - Renders custom door/driver sides, blank gaps, and row-by-row seats directly on passenger seat selection and validates bookings against the custom seat set.
+
+## 6. Operator Bus Editing & Photo Upload (3:2 Card Preview)
+- **Storage Bucket & Next.js Config** (`supabase/migrations/20261221000002_vehicle_images_bucket.sql`, applied live; `frontend/next.config.ts`):
+  - Created public-read `vehicle-images` bucket (`2 MB` limit; `image/jpeg`, `image/png`, `image/webp` only) with per-operator folder RLS policies.
+  - Added Supabase Storage `remotePatterns` and increased `serverActions.bodySizeLimit` to `'4mb'`.
+- **Edit Modal & Secure Upload Action** (`EditVehicleModal.tsx`, `operator/fleet/actions.ts`, `FleetClient.tsx`):
+  - Added **Edit Bus** button alongside **Seat Layout** on every vehicle card.
+  - Displays clear photo specs (**JPG / PNG / WebP • Best `1200 × 800 px` (3:2 landscape, min `600 × 400 px`) • Max `2 MB`**) with live `3:2` preview, dimension/aspect warnings, feature preset pills (`AC`/`Non-AC` mutually exclusive, `Luxury`, `Charging`, `Pushback Seats`, `WiFi`), and active status toggle.
+  - Server action `updateVehicleDetails()` checks MIME type, `≤ 2 MB` size, **and image magic bytes** before uploading, and cleans up replaced Storage photos safely without touching static `/images/*` files.
+
+## 7. Verification
+- **Database migrations**: Both `20261221000001_vehicle_custom_seat_layout.sql` and `20261221000002_vehicle_images_bucket.sql` applied cleanly to remote Supabase.
+- **Unit tests**: 27/27 passing (`busSeatLayout.test.ts`, `inputValidation.test.ts`, `errorMessages.test.ts`).
 - **ESLint**: 0 errors, 0 warnings across touched files.
 - **Production build (`next build`)**: Succeeded cleanly with exit code `0`.
 

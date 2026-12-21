@@ -1,6 +1,6 @@
 'use client'
 
-import { useTransition, useState } from 'react'
+import { useTransition, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { cancelBooking } from '@/app/bookings/actions'
 import { toast } from 'sonner'
@@ -14,20 +14,27 @@ export default function CustomerCancelButton({ bookingId, status }: CustomerCanc
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const [showConfirm, setShowConfirm] = useState(false)
+  const inFlightRef = useRef(false)
 
   if (status !== 'pending') {
     return null
   }
 
   const handleCancel = () => {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
     setShowConfirm(false)
     startTransition(async () => {
-      const result = await cancelBooking(bookingId)
-      if (result.error) {
-        toast.error(result.error)
-      } else {
-        toast.success("Booking cancelled successfully")
-        router.refresh()
+      try {
+        const result = await cancelBooking(bookingId)
+        if (result.error) {
+          toast.error(result.error)
+        } else {
+          toast.success("Booking cancelled successfully")
+          router.refresh()
+        }
+      } finally {
+        inFlightRef.current = false
       }
     })
   }
@@ -42,7 +49,7 @@ export default function CustomerCancelButton({ bookingId, status }: CustomerCanc
         {isPending ? (
           <>
             <span className="material-symbols-outlined animate-spin text-[14px]">progress_activity</span>
-            Cancelling...
+            Processing...
           </>
         ) : (
           'Cancel Booking'
@@ -70,9 +77,10 @@ export default function CustomerCancelButton({ bookingId, status }: CustomerCanc
                 </button>
                 <button
                   onClick={handleCancel}
-                  className="flex-1 px-4 py-3 rounded-xl bg-red-500 text-white font-bold hover:bg-red-600 transition shadow-sm"
+                  disabled={isPending}
+                  className="flex-1 px-4 py-3 rounded-xl bg-red-500 text-white font-bold hover:bg-red-600 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Yes, Cancel
+                  {isPending ? 'Processing...' : 'Yes, Cancel'}
                 </button>
               </div>
             </div>

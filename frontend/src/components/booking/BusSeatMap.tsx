@@ -1,10 +1,15 @@
 'use client'
 
 import React, { useMemo } from 'react'
-import { generateBusSeatLayout } from '@/lib/busSeatLayout'
+import {
+  CustomBusSeatLayout,
+  customToBusSeatLayout,
+  generateBusSeatLayout,
+} from '@/lib/busSeatLayout'
 
 interface BusSeatMapProps {
   totalSeats: number
+  customLayout?: CustomBusSeatLayout | null
   occupiedSeats: number[]
   selectedSeats: number[]
   onToggleSeat: (seatNumber: number) => void
@@ -57,7 +62,6 @@ function SeatButton({
       }}
       className={`group relative flex flex-col items-center justify-center h-11 sm:h-12 w-full rounded-xl border-2 font-bold text-sm tabular-nums transition-all duration-150 select-none ${stateClasses}`}
     >
-      {/* Top seat headrest indicator */}
       <span
         aria-hidden="true"
         className={`w-6 h-1 rounded-full mb-0.5 transition-colors ${headrestClasses}`}
@@ -69,16 +73,67 @@ function SeatButton({
   )
 }
 
+function DoorBadge() {
+  return (
+    <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#e6ecea] border border-[#004d40]/15 text-[10px] font-bold uppercase tracking-wider text-[#3f4945]">
+      <span className="material-symbols-outlined text-[15px] text-[#004d40]">
+        sensor_door
+      </span>
+      <span>Door</span>
+    </div>
+  )
+}
+
+function DriverBadge() {
+  return (
+    <div
+      className="flex flex-col items-center justify-center px-3 py-1.5 rounded-xl bg-slate-200/80 border border-slate-300 text-slate-600"
+      title="Driver seat (not bookable)"
+      aria-label="Driver seat"
+    >
+      <svg
+        width="22"
+        height="22"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <circle cx="12" cy="12" r="2.2" />
+        <path d="M12 14.2V21" />
+        <path d="M5.5 10.5l4.4 1" />
+        <path d="M18.5 10.5l-4.4 1" />
+      </svg>
+      <span className="text-[9px] font-bold uppercase tracking-wider mt-0.5">
+        Driver
+      </span>
+    </div>
+  )
+}
+
 export default function BusSeatMap({
   totalSeats,
+  customLayout,
   occupiedSeats,
   selectedSeats,
   onToggleSeat,
   disabled = false,
 }: BusSeatMapProps) {
-  const layout = useMemo(() => generateBusSeatLayout(totalSeats), [totalSeats])
+  const layout = useMemo(
+    () =>
+      customLayout
+        ? customToBusSeatLayout(customLayout)
+        : generateBusSeatLayout(totalSeats),
+    [customLayout, totalSeats]
+  )
   const soldSet = useMemo(() => new Set(occupiedSeats), [occupiedSeats])
   const selectedSet = useMemo(() => new Set(selectedSeats), [selectedSeats])
+
+  const doorOnLeft = layout.doorPosition === 'front_left'
 
   return (
     <div className="w-full flex flex-col items-center">
@@ -108,39 +163,17 @@ export default function BusSeatMap({
 
         {/* Door & Driver Row (excluded from seat numbering) */}
         <div className="flex items-center justify-between pb-3.5 mb-3.5 border-b-2 border-dashed border-[#004d40]/15">
-          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#e6ecea] border border-[#004d40]/15 text-[10px] font-bold uppercase tracking-wider text-[#3f4945]">
-            <span className="material-symbols-outlined text-[15px] text-[#004d40]">
-              sensor_door
-            </span>
-            <span>Door</span>
-          </div>
-
-          <div
-            className="flex flex-col items-center justify-center px-3 py-1.5 rounded-xl bg-slate-200/80 border border-slate-300 text-slate-600"
-            title="Driver seat (not bookable)"
-            aria-label="Driver seat"
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="12" cy="12" r="9" />
-              <circle cx="12" cy="12" r="2.2" />
-              <path d="M12 14.2V21" />
-              <path d="M5.5 10.5l4.4 1" />
-              <path d="M18.5 10.5l-4.4 1" />
-            </svg>
-            <span className="text-[9px] font-bold uppercase tracking-wider mt-0.5">
-              Driver
-            </span>
-          </div>
+          {doorOnLeft ? (
+            <>
+              <DoorBadge />
+              <DriverBadge />
+            </>
+          ) : (
+            <>
+              <DriverBadge />
+              <DoorBadge />
+            </>
+          )}
         </div>
 
         {/* Passenger Deck Rows */}
@@ -152,16 +185,20 @@ export default function BusSeatMap({
                   key={`row-${row.rowIndex}`}
                   className="pt-2 border-t border-dashed border-[#004d40]/15 grid grid-cols-5 gap-2"
                 >
-                  {row.seats.map((seatNumber) => (
-                    <SeatButton
-                      key={seatNumber}
-                      seatNumber={seatNumber}
-                      isSold={soldSet.has(seatNumber)}
-                      isSelected={selectedSet.has(seatNumber)}
-                      disabled={disabled}
-                      onToggle={onToggleSeat}
-                    />
-                  ))}
+                  {row.seats.map((seatNumber, idx) =>
+                    seatNumber !== null ? (
+                      <SeatButton
+                        key={`${row.rowIndex}-${seatNumber}`}
+                        seatNumber={seatNumber}
+                        isSold={soldSet.has(seatNumber)}
+                        isSelected={selectedSet.has(seatNumber)}
+                        disabled={disabled}
+                        onToggle={onToggleSeat}
+                      />
+                    ) : (
+                      <div key={`last-empty-${row.rowIndex}-${idx}`} className="h-11 sm:h-12" />
+                    )
+                  )}
                 </div>
               )
             }
@@ -174,7 +211,7 @@ export default function BusSeatMap({
                 {row.left.map((seatNumber, idx) =>
                   seatNumber !== null ? (
                     <SeatButton
-                      key={seatNumber}
+                      key={`${row.rowIndex}-L-${seatNumber}`}
                       seatNumber={seatNumber}
                       isSold={soldSet.has(seatNumber)}
                       isSelected={selectedSet.has(seatNumber)}
@@ -187,17 +224,14 @@ export default function BusSeatMap({
                 )}
 
                 {/* Central aisle */}
-                <div
-                  aria-hidden="true"
-                  className="flex items-center justify-center h-full"
-                >
+                <div aria-hidden="true" className="flex items-center justify-center h-full">
                   <span className="w-px h-6 bg-[#004d40]/10 rounded-full" />
                 </div>
 
                 {row.right.map((seatNumber, idx) =>
                   seatNumber !== null ? (
                     <SeatButton
-                      key={seatNumber}
+                      key={`${row.rowIndex}-R-${seatNumber}`}
                       seatNumber={seatNumber}
                       isSold={soldSet.has(seatNumber)}
                       isSelected={selectedSet.has(seatNumber)}
@@ -214,7 +248,7 @@ export default function BusSeatMap({
         </div>
 
         <div className="text-center text-[10px] font-bold tracking-[0.22em] text-[#3f4945]/60 uppercase mt-4">
-          Rear • {totalSeats} Seats
+          Rear • {layout.totalSeats} Seats
         </div>
       </div>
     </div>

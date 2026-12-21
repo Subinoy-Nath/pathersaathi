@@ -33,6 +33,25 @@ export async function updateBookingStatus(
     if (!safeReason || safeReason.length < 3) {
       return { error: 'A reason is required when cancelling an approved booking (minimum 3 characters).' }
     }
+
+    const { data: booking } = await supabase
+      .from('bookings')
+      .select('travel_date')
+      .eq('id', bookingId)
+      .is('deleted_at', null)
+      .maybeSingle()
+
+    if (booking?.travel_date) {
+      const todayIstStr = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date())
+      if (booking.travel_date < todayIstStr) {
+        return { error: 'Cannot cancel a booking after its travel date has passed.' }
+      }
+    }
   }
 
   // 2. Call the atomic PostgreSQL function

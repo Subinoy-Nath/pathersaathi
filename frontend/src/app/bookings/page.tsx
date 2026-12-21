@@ -16,6 +16,18 @@ export default async function BookingsPage() {
     redirect('/login')
   }
 
+  const todayIstStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+  const [ty, tm, td] = todayIstStr.split('-').map(Number)
+  const cutoffYear = tm === 1 ? ty - 1 : ty
+  const cutoffMonth = tm === 1 ? 12 : tm - 1
+  const cutoffDay = Math.min(td, new Date(Date.UTC(cutoffYear, cutoffMonth, 0)).getUTCDate())
+  const oneMonthAgoIstStr = `${cutoffYear}-${String(cutoffMonth).padStart(2, '0')}-${String(cutoffDay).padStart(2, '0')}`
+
   const { data: bookings } = await supabase
     .from('bookings')
     .select(`
@@ -55,6 +67,7 @@ export default async function BookingsPage() {
     `)
     .eq('customer_id', user.id)
     .is('deleted_at', null)
+    .gte('travel_date', oneMonthAgoIstStr)
     .order('created_at', { ascending: false })
 
   const bookingScheduleIds = Array.from(
@@ -111,6 +124,7 @@ export default async function BookingsPage() {
 
               // Formatting dates and times
               const travelDateStr = booking.travel_date
+              const isPastDate = Boolean(travelDateStr && travelDateStr < todayIstStr)
               let formattedDate = 'Unknown'
               if (travelDateStr) {
                 const parts = travelDateStr.split('-').map(Number)
@@ -215,7 +229,9 @@ export default async function BookingsPage() {
 
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mt-6">
                       <div className="flex flex-wrap items-center gap-3">
-                        <CustomerCancelButton bookingId={booking.id} status={booking.status} />
+                        {!isPastDate && (
+                          <CustomerCancelButton bookingId={booking.id} status={booking.status} />
+                        )}
 
                         {booking.schedule_id &&
                           (booking.status === 'approved' || schedule?.status === 'in_transit') &&

@@ -1916,3 +1916,56 @@ export async function updateVehicleDetails(formData: FormData) {
   revalidatePath('/')
   return { success: true, image_url: nextImageUrl }
 }
+
+/**
+ * Toggles whether online seat booking is enabled for a specific bus in real time.
+ */
+export async function toggleVehicleSeatBooking(vehicleId: string, enabled: boolean) {
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  if (!UUID_REGEX.test(vehicleId)) {
+    return { success: false, error: 'Invalid vehicle ID.' }
+  }
+
+  const { data: existing, error: fetchErr } = await supabase
+    .from('vehicles')
+    .select('id, owner_id')
+    .eq('id', vehicleId)
+    .is('deleted_at', null)
+    .single()
+
+  if (fetchErr || !existing || existing.owner_id !== user.id) {
+    return { success: false, error: 'You can only update your own vehicles.' }
+  }
+
+  const { error: updateErr } = await supabase
+    .from('vehicles')
+    .update({
+      seat_booking_enabled: Boolean(enabled),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', vehicleId)
+    .eq('owner_id', user.id)
+
+  if (updateErr) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        updateErr,
+        'Could not update seat booking availability. Please try again.',
+        'toggleVehicleSeatBooking'
+      ),
+    }
+  }
+
+  updateTag('vehicles')
+  updateTag('schedules')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/')
+  return { success: true, seat_booking_enabled: Boolean(enabled) }
+}

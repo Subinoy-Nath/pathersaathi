@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
+import { createClient } from '@/utils/supabase/client'
 import {
   upsertVehicle,
   upsertRoute,
@@ -17,7 +18,8 @@ import {
   assignDriverToSchedule,
   assignDriverToTemplate,
   assignDriverToVehicle,
-  addDriverAccount
+  addDriverAccount,
+  toggleVehicleSeatBooking
 } from './actions'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -174,8 +176,57 @@ export default function FleetClient({
 
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<{ success?: boolean; error?: string } | null>(null)
+  const [togglingSeatBookingId, setTogglingSeatBookingId] = useState<string | null>(null)
+  const [seatBookingOverrides, setSeatBookingOverrides] = useState<Record<string, boolean>>({})
   const [addBusPhotoFile, setAddBusPhotoFile] = useState<File | null>(null)
   const [addBusPhotoError, setAddBusPhotoError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const supabase = createClient()
+    const channel = supabase
+      .channel('operator-vehicles-seat-booking')
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'vehicles' },
+        (payload) => {
+          const updated = payload.new as { id?: string; seat_booking_enabled?: boolean }
+          if (updated?.id && typeof updated.seat_booking_enabled === 'boolean') {
+            setSeatBookingOverrides((prev) => ({
+              ...prev,
+              [updated.id!]: updated.seat_booking_enabled!,
+            }))
+          }
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [])
+
+  const handleToggleSeatBooking = async (vehicleId: string, currentEnabled: boolean) => {
+    if (togglingSeatBookingId === vehicleId) return
+    const nextEnabled = !currentEnabled
+    setTogglingSeatBookingId(vehicleId)
+    setResult(null)
+    setSeatBookingOverrides((prev) => ({ ...prev, [vehicleId]: nextEnabled }))
+    try {
+      const res = await toggleVehicleSeatBooking(vehicleId, nextEnabled)
+      if (!res.success) {
+        setSeatBookingOverrides((prev) => ({ ...prev, [vehicleId]: currentEnabled }))
+        setResult({ error: res.error || 'Could not update seat booking setting.' })
+      } else {
+        setResult({ success: true })
+        router.refresh()
+      }
+    } catch {
+      setSeatBookingOverrides((prev) => ({ ...prev, [vehicleId]: currentEnabled }))
+      setResult({ error: 'Unexpected error updating seat booking setting.' })
+    } finally {
+      setTogglingSeatBookingId(null)
+    }
+  }
 
   // Single schedule form — per-station times
   type StationTime = { name: string; stop_order: number; time: string }
@@ -1566,6 +1617,56 @@ export default function FleetClient({
                       ))}
                     </select>
                   </div>
+                  {/* Real-time Seat Booking Availability Toggle */}
+                  {(() => {
+                    const seatBookingOn =
+                      v.id in seatBookingOverrides
+                        ? seatBookingOverrides[v.id]
+                        : v.seat_booking_enabled !== false
+                    const isUpdating = togglingSeatBookingId === v.id
+                    return (
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#f8fafb] border border-[#bfc9c4]/40">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold text-[#00342b] flex items-center gap-1.5">
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                seatBookingOn ? 'bg-emerald-500 animate-pulse' : 'bg-gray-400'
+                              }`}
+                            />
+                            Seat Booking
+                          </div>
+                          <div className="text-[10px] text-[#3f4945]">
+                            {seatBookingOn ? 'Open for customers (Live)' : 'Turned off (Hidden)'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isUpdating}
+                          onClick={() => handleToggleSeatBooking(v.id, seatBookingOn)}
+                          aria-pressed={seatBookingOn}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition flex items-center gap-1 disabled:opacity-60 ${
+                            seatBookingOn
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              : 'bg-gray-200 hover:bg-gray-300 text-gray-700'
+                          }`}
+                        >
+                          {isUpdating ? (
+                            <>
+                              <span className="material-symbols-outlined animate-spin text-[13px]">
+                                progress_activity
+                              </span>
+                              ...
+                            </>
+                          ) : seatBookingOn ? (
+                            'ON'
+                          ) : (
+                            'OFF'
+                          )}
+                        </button>
+                      </div>
+                    )
+                  })()}
+
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"

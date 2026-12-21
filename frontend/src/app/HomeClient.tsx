@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Database } from '@/types/database.types';
-import { createWholeVehicleBooking, searchSchedules, getTodaySchedules, TodayScheduleItem } from "./actions";
+import { createWholeVehicleBooking, getReservedWholeVehicles, searchSchedules, getTodaySchedules, TodayScheduleItem } from "./actions";
 import { createClient } from "@/utils/supabase/client";
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import BroadcastAlertBanner, { BroadcastNotificationItem } from "@/components/common/BroadcastAlertBanner";
@@ -25,6 +25,7 @@ interface HomeClientProps {
   initialBroadcasts?: BroadcastNotificationItem[];
   initialUser?: { id: string; email?: string } | null;
   initialTodaySchedules?: TodayScheduleItem[];
+  initialReservedVehicleIds?: string[];
   initialTab?: 'book' | 'track';
   initialPlatformSettings?: PlatformSettings;
   initialTodayDate?: string;
@@ -34,6 +35,7 @@ interface HomeClientProps {
 type BookingResult = {
   success: boolean;
   error?: string;
+  reservedConflict?: boolean;
   booking_reference?: string;
   operator_whatsapp?: string;
   vehicle_names?: string;
@@ -47,6 +49,7 @@ export default function HomeClient({
   initialBroadcasts = [],
   initialUser = null,
   initialTodaySchedules = [],
+  initialReservedVehicleIds = [],
   initialTab = 'book',
   initialPlatformSettings = DEFAULT_PLATFORM_SETTINGS,
   initialTodayDate,
@@ -57,6 +60,8 @@ export default function HomeClient({
   const [currentUser, setCurrentUser] = useState<{ id: string; email?: string } | null>(initialUser || null);
   const [todaySchedules, setTodaySchedules] = useState<TodayScheduleItem[]>(initialTodaySchedules || []);
   const [trackLoading, setTrackLoading] = useState(false);
+  const [trackPickupId, setTrackPickupId] = useState('');
+  const [trackDestinationId, setTrackDestinationId] = useState('');
   const [heroTab, setHeroTab] = useState<'book' | 'track'>(initialTab);
   const currentUserRef = useRef<{ id: string; email?: string } | null>(initialUser || null);
 
@@ -70,6 +75,74 @@ export default function HomeClient({
     if (!nowMs) return todaySchedules;
     return sortSchedulesByRealtime(todaySchedules, nowMs);
   }, [todaySchedules, nowMs]);
+
+  const locationNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    (locations || []).forEach((loc) => {
+      map.set(loc.id, (loc.name || '').trim().toLowerCase());
+    });
+    return map;
+  }, [locations]);
+
+  const hasTrackFilter = Boolean(trackPickupId || trackDestinationId);
+
+  const filteredTodaySchedules = useMemo(() => {
+    if (!trackPickupId && !trackDestinationId) return orderedTodaySchedules;
+
+    const pickupName = trackPickupId ? locationNameById.get(trackPickupId) || '' : '';
+    const destName = trackDestinationId ? locationNameById.get(trackDestinationId) || '' : '';
+
+    return orderedTodaySchedules.filter((schedule) => {
+      const origin = schedule.routes?.origin;
+      const dest = schedule.routes?.destination;
+      const stops = [...(schedule.routes?.route_stops || [])].sort(
+        (a, b) => a.stop_order - b.stop_order
+      );
+
+      const orderedStops: Array<{ id: string | null; name: string; order: number }> = [];
+      if (origin?.name || origin?.id) {
+        orderedStops.push({
+          id: origin?.id ?? null,
+          name: (origin?.name || '').trim().toLowerCase(),
+          order: 0,
+        });
+      }
+      stops.forEach((s) => {
+        const name = (s.location?.name || s.custom_name || '').trim().toLowerCase();
+        const id = s.location_id ?? s.location?.id ?? null;
+        if (id || name) {
+          orderedStops.push({ id, name, order: s.stop_order });
+        }
+      });
+      if (dest?.name || dest?.id) {
+        orderedStops.push({
+          id: dest?.id ?? null,
+          name: (dest?.name || '').trim().toLowerCase(),
+          order: 999999,
+        });
+      }
+
+      const findOrder = (targetId: string, targetName: string) => {
+        const match = orderedStops.find(
+          (st) =>
+            (st.id && st.id === targetId) ||
+            (targetName && st.name && st.name === targetName)
+        );
+        return match ? match.order : -1;
+      };
+
+      const pickupOrder = trackPickupId ? findOrder(trackPickupId, pickupName) : -1;
+      const destOrder = trackDestinationId ? findOrder(trackDestinationId, destName) : -1;
+
+      if (trackPickupId && trackDestinationId) {
+        return pickupOrder !== -1 && destOrder !== -1 && pickupOrder < destOrder;
+      }
+      if (trackPickupId) {
+        return pickupOrder !== -1;
+      }
+      return destOrder !== -1;
+    });
+  }, [orderedTodaySchedules, trackPickupId, trackDestinationId, locationNameById]);
 
   const switchHeroTab = (tab: 'book' | 'track') => {
     setHeroTab(tab);
@@ -129,6 +202,12 @@ export default function HomeClient({
 
   const [busLoading, setBusLoading] = useState(false);
   const [busResult, setBusResult] = useState<BookingResult | null>(null);
+  const [wholeBusTravelDate, setWholeBusTravelDate] = useState<string>(todayDate);
+  const [reservedBusIds, setReservedBusIds] = useState<string[]>(initialReservedVehicleIds);
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [availabilityWarning, setAvailabilityWarning] = useState<string | null>(null);
+  const availabilityReqRef = useRef(0);
+  const reservedBusSet = useMemo(() => new Set(reservedBusIds), [reservedBusIds]);
 
   const busesRef = useRef<HTMLElement | null>(null);
   const heroCardRef = useRef<HTMLDivElement | null>(null);
@@ -236,8 +315,55 @@ export default function HomeClient({
     }
   };
 
+  const refreshWholeBusAvailability = async (dateStr: string) => {
+    const reqId = ++availabilityReqRef.current;
+    if (!dateStr) {
+      setReservedBusIds([]);
+      setAvailabilityWarning(null);
+      setAvailabilityLoading(false);
+      return;
+    }
+
+    setAvailabilityLoading(true);
+    setAvailabilityWarning(null);
+    try {
+      const res = await getReservedWholeVehicles(dateStr);
+      if (reqId !== availabilityReqRef.current) return;
+      if (res.success) {
+        const nextReserved = res.reservedVehicleIds || [];
+        const nextSet = new Set(nextReserved);
+        setReservedBusIds(nextReserved);
+        setSelectedBuses((prev) => prev.filter((id) => !nextSet.has(id)));
+      } else {
+        setReservedBusIds([]);
+        setAvailabilityWarning(res.warning || 'Could not verify bus availability for this date.');
+      }
+    } catch {
+      if (reqId !== availabilityReqRef.current) return;
+      setReservedBusIds([]);
+      setAvailabilityWarning('Could not verify bus availability for this date right now.');
+    } finally {
+      if (reqId === availabilityReqRef.current) {
+        setAvailabilityLoading(false);
+      }
+    }
+  };
+
+  const handleWholeBusDateChange = (nextDate: string) => {
+    setWholeBusTravelDate(nextDate);
+    setBusResult(null);
+    void refreshWholeBusAvailability(nextDate);
+  };
+
   const toggleBusSelection = (busId: string) => {
-    if (!platformSettings.whole_bus_booking_enabled || busInFlightRef.current) return;
+    if (
+      !platformSettings.whole_bus_booking_enabled ||
+      busInFlightRef.current ||
+      availabilityLoading ||
+      reservedBusSet.has(busId)
+    ) {
+      return;
+    }
 
     setSelectedBuses((prev) =>
       prev.includes(busId)
@@ -308,19 +434,26 @@ export default function HomeClient({
   };
 
   const handleWholeVehicleBooking = async (formData: FormData) => {
-    if (busInFlightRef.current) return;
-    if (selectedBuses.length === 0) {
-      setBusResult({ success: false, error: 'Please select at least one bus.' });
+    if (busInFlightRef.current || availabilityLoading) return;
+    const bookedIds = [...selectedBuses].filter((id) => !reservedBusSet.has(id));
+    if (bookedIds.length === 0) {
+      setBusResult({ success: false, error: 'Please select at least one available bus.' });
       return;
     }
+    const bookingDate = wholeBusTravelDate;
     busInFlightRef.current = true;
     setBusLoading(true);
     setBusResult(null);
-    formData.set('vehicleIds', JSON.stringify(selectedBuses));
+    formData.set('travelDate', bookingDate);
+    formData.set('vehicleIds', JSON.stringify(bookedIds));
     try {
       const result = await createWholeVehicleBooking(formData);
       if (result.success) {
         setSelectedBuses([]);
+        setReservedBusIds((prev) => Array.from(new Set([...prev, ...bookedIds])));
+        void refreshWholeBusAvailability(bookingDate);
+      } else if ('reservedConflict' in result && result.reservedConflict) {
+        void refreshWholeBusAvailability(bookingDate);
       }
       setBusResult(result);
     } catch (e) {
@@ -483,6 +616,55 @@ export default function HomeClient({
                       </button>
                     </div>
 
+                    {/* Search active buses by pickup and destination */}
+                    <div className="bg-[#f4f8f7] border border-[#004d40]/10 rounded-2xl p-3 space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <SearchableLocationSelect
+                          id="track-pickup"
+                          name="trackPickup"
+                          label="Pickup"
+                          placeholder="Search pickup"
+                          icon="location_on"
+                          options={locations}
+                          value={trackPickupId}
+                          excludedId={trackDestinationId}
+                          required={false}
+                          onChange={setTrackPickupId}
+                        />
+                        <SearchableLocationSelect
+                          id="track-destination"
+                          name="trackDestination"
+                          label="Destination"
+                          placeholder="Search destination"
+                          icon="near_me"
+                          options={locations}
+                          value={trackDestinationId}
+                          excludedId={trackPickupId}
+                          required={false}
+                          onChange={setTrackDestinationId}
+                        />
+                      </div>
+                      {hasTrackFilter && (
+                        <div className="flex items-center justify-between text-[11px] px-1">
+                          <span className="font-semibold text-[#3f4945]">
+                            {filteredTodaySchedules.length} matching run
+                            {filteredTodaySchedules.length === 1 ? '' : 's'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTrackPickupId('');
+                              setTrackDestinationId('');
+                            }}
+                            className="font-bold text-[#006493] hover:underline inline-flex items-center gap-0.5"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">close</span>
+                            Clear filter
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
                     {trackLoading ? (
                       <div className="p-8 flex flex-col items-center justify-center text-center">
                         <div className="w-8 h-8 border-3 border-[#006493]/20 border-t-[#006493] rounded-full animate-spin mb-3" />
@@ -503,9 +685,27 @@ export default function HomeClient({
                           Search &amp; Book Upcoming Trips &rarr;
                         </button>
                       </div>
+                    ) : filteredTodaySchedules.length === 0 ? (
+                      <div className="p-6 bg-[#f8fafb] rounded-2xl border border-[#e1e3e4] text-center space-y-2.5">
+                        <span className="material-symbols-outlined text-3xl text-gray-400">search_off</span>
+                        <h4 className="font-bold text-[#00342b] text-sm">No Active Buses Match This Route</h4>
+                        <p className="text-xs text-[#3f4945] max-w-xs mx-auto leading-relaxed">
+                          Try a different pickup or destination, or view all active runs for today.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrackPickupId('');
+                            setTrackDestinationId('');
+                          }}
+                          className="mt-1 text-xs font-bold text-[#006493] hover:underline inline-flex items-center gap-1"
+                        >
+                          Show All Runs
+                        </button>
+                      </div>
                     ) : (
                       <div className="flex flex-col gap-3 max-h-[360px] overflow-y-auto pr-1 custom-scrollbar" data-testid="today-schedules-list">
-                        {orderedTodaySchedules.map((schedule) => {
+                        {filteredTodaySchedules.map((schedule) => {
                           const origin = schedule.routes?.origin?.name || 'Silchar';
                           const dest = schedule.routes?.destination?.name || 'Sribhumi';
                           const busName = schedule.vehicles?.name || 'Transit Coach';
@@ -927,12 +1127,21 @@ export default function HomeClient({
           <div className={`bg-white rounded-[16px] shadow-sm p-6 mb-10 grid grid-cols-1 md:grid-cols-2 gap-5 border border-black/5 luminous-shadow relative z-10 ${!platformSettings.whole_bus_booking_enabled ? 'opacity-60 pointer-events-none select-none' : ''}`}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 col-span-1 md:col-span-2">
               <div className="space-y-2">
-                <label htmlFor="wholeBusTravelDate" className="text-sm font-semibold text-[#3f4945] ml-1">Travel Date</label>
+                <div className="flex items-center justify-between gap-2 ml-1">
+                  <label htmlFor="wholeBusTravelDate" className="text-sm font-semibold text-[#3f4945]">Travel Date</label>
+                  {availabilityLoading && (
+                    <span className="text-xs font-semibold text-[#006493] inline-flex items-center gap-1">
+                      <span className="material-symbols-outlined animate-spin text-[14px]">progress_activity</span>
+                      Checking availability...
+                    </span>
+                  )}
+                </div>
                 <input
                   id="wholeBusTravelDate"
                   type="date"
                   name="travelDate"
-                  defaultValue={todayDate}
+                  value={wholeBusTravelDate}
+                  onChange={(e) => handleWholeBusDateChange(e.target.value)}
                   required
                   min={todayDate}
                   className="w-full border border-[#bfc9c4] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe] bg-[#f8fafb]"
@@ -971,6 +1180,13 @@ export default function HomeClient({
                 </div>
               )}
             </div>
+
+            {availabilityWarning && (
+              <div role="status" className="col-span-1 md:col-span-2 px-4 py-3 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-sm font-medium flex items-center gap-2">
+                <span className="material-symbols-outlined text-[18px] shrink-0">warning</span>
+                <span>{availabilityWarning}</span>
+              </div>
+            )}
 
             {busResult?.error && busResult.error === 'AUTH_REQUIRED' ? (
               <div className="col-span-1 md:col-span-2 p-6 bg-[#004d40]/5 border border-[#004d40]/10 rounded-2xl flex flex-col items-center text-center shadow-sm">
@@ -1035,12 +1251,26 @@ export default function HomeClient({
 
           <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 pb-32 ${!platformSettings.whole_bus_booking_enabled || busLoading ? 'opacity-60 pointer-events-none' : ''}`}>
             {sortedVehicles.map((bus, busIdx) => {
-              const selected = platformSettings.whole_bus_booking_enabled && selectedBuses.includes(bus.id);
+              const isReserved = reservedBusSet.has(bus.id);
+              const selected =
+                !isReserved &&
+                !availabilityLoading &&
+                platformSettings.whole_bus_booking_enabled &&
+                selectedBuses.includes(bus.id);
               return (
                 <div 
                   key={bus.id} 
                   onClick={() => toggleBusSelection(bus.id)}
-                  className={`bg-white rounded-[16px] overflow-hidden border ${selected ? 'border-[#00affe] ring-2 ring-[#00affe]' : 'border-[#bfc9c4]/50'} luminous-shadow group hover:-translate-y-2 transition-all duration-300 relative cursor-pointer`}
+                  aria-disabled={isReserved || availabilityLoading || undefined}
+                  className={`bg-white rounded-[16px] overflow-hidden border ${
+                    isReserved
+                      ? 'border-gray-300 opacity-75 cursor-not-allowed'
+                      : availabilityLoading
+                        ? 'border-[#bfc9c4]/50 cursor-wait'
+                        : selected
+                          ? 'border-[#00affe] ring-2 ring-[#00affe] cursor-pointer hover:-translate-y-2'
+                          : 'border-[#bfc9c4]/50 cursor-pointer hover:-translate-y-2'
+                  } luminous-shadow group transition-all duration-300 relative`}
                 >
                   <div className="relative h-56 overflow-hidden bg-gray-50 flex items-center justify-center">
                     {bus.image_url ? (
@@ -1052,7 +1282,7 @@ export default function HomeClient({
                         sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
                         loading={busIdx < 3 ? 'eager' : 'lazy'}
                         placeholder={typeof resolveStaticImage(bus.image_url) === 'object' ? 'blur' : 'empty'}
-                        className="w-full h-full object-contain p-4 group-hover:scale-105 transition-transform duration-500"
+                        className={`w-full h-full object-contain p-4 transition-transform duration-500 ${isReserved ? 'grayscale-[35%] opacity-80' : 'group-hover:scale-105'}`}
                       />
                     ) : (
                       <span className="material-symbols-outlined text-6xl text-gray-300">directions_bus</span>
@@ -1084,12 +1314,33 @@ export default function HomeClient({
 
                     <button
                       type="button"
-                      className={`w-full py-3 rounded-xl font-semibold transition-all pointer-events-none ${selected
-                        ? 'bg-[#00affe] text-white shadow-md'
-                        : 'border-2 border-[#004d40]/10 text-[#00342b] hover:bg-[#004d40] hover:text-white'
-                        }`}
+                      disabled={isReserved || availabilityLoading}
+                      aria-disabled={isReserved || availabilityLoading || undefined}
+                      className={`w-full py-3 rounded-xl font-semibold transition-all pointer-events-none flex items-center justify-center gap-1.5 ${
+                        isReserved
+                          ? 'bg-gray-200 text-gray-600 border border-gray-300'
+                          : availabilityLoading
+                            ? 'bg-gray-100 text-gray-500 border border-gray-200'
+                            : selected
+                              ? 'bg-[#00affe] text-white shadow-md'
+                              : 'border-2 border-[#004d40]/10 text-[#00342b] hover:bg-[#004d40] hover:text-white'
+                      }`}
                     >
-                      {selected ? 'Selected ✓' : 'Select Bus'}
+                      {isReserved ? (
+                        <>
+                          <span className="material-symbols-outlined text-[17px]">event_busy</span>
+                          Reserved
+                        </>
+                      ) : availabilityLoading ? (
+                        <>
+                          <span className="material-symbols-outlined animate-spin text-[16px]">progress_activity</span>
+                          Checking...
+                        </>
+                      ) : selected ? (
+                        'Selected ✓'
+                      ) : (
+                        'Select Bus'
+                      )}
                     </button>
                   </div>
                 </div>

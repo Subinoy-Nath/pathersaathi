@@ -3,9 +3,12 @@
 import React, { useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
+  CabinConfig,
   CustomBusSeatLayout,
   CustomSeatRow,
   autoNumberCustomLayout,
+  cascadeCustomLayoutFromCell,
+  cascadeDeckFromCabin,
   defaultToCustomLayout,
   normalizeCustomSeatLayout,
   validateCustomSeatLayout,
@@ -39,11 +42,21 @@ export default function SeatLayoutEditor({
   onSaved,
 }: SeatLayoutEditorProps) {
   const [draft, setDraft] = useState<CustomBusSeatLayout>(() => {
-    return (
+    const initial =
       normalizeCustomSeatLayout(vehicle.seat_layout) ||
       defaultToCustomLayout(vehicle.capacity_seats || 30)
-    )
+    return {
+      ...initial,
+      door_position: 'front_left',
+      driver_position: 'front_right',
+    }
   })
+  const [cabinStartRaw, setCabinStartRaw] = useState<string>(() =>
+    draft.cabin?.enabled ? String(draft.cabin.start_seat) : draft.cabin ? String(draft.cabin.start_seat) : '1'
+  )
+  const [cabinEndRaw, setCabinEndRaw] = useState<string>(() =>
+    draft.cabin?.enabled ? String(draft.cabin.end_seat) : draft.cabin ? String(draft.cabin.end_seat) : '2'
+  )
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
 
@@ -53,30 +66,96 @@ export default function SeatLayoutEditor({
     [validation.duplicateSeats]
   )
 
-  const setDoorSide = (side: 'front_left' | 'front_right') => {
-    setDraft((prev) => ({
-      ...prev,
-      door_position: side,
-      driver_position: side === 'front_left' ? 'front_right' : 'front_left',
-    }))
+  const cabinEnabled = Boolean(draft.cabin?.enabled)
+  const cabinHasDuplicate = useMemo(() => {
+    if (!draft.cabin?.enabled) return false
+    for (let s = draft.cabin.start_seat; s <= draft.cabin.end_seat; s++) {
+      if (duplicateSet.has(s)) return true
+    }
+    return false
+  }, [draft.cabin, duplicateSet])
+
+  const cabinSeatCount =
+    draft.cabin?.enabled &&
+    Number.isInteger(draft.cabin.start_seat) &&
+    Number.isInteger(draft.cabin.end_seat) &&
+    draft.cabin.start_seat >= 1 &&
+    draft.cabin.end_seat >= draft.cabin.start_seat
+      ? draft.cabin.end_seat - draft.cabin.start_seat + 1
+      : 0
+
+  const toggleCabin = () => {
+    if (draft.cabin?.enabled) {
+      const turnedOff = autoNumberCustomLayout({
+        ...draft,
+        door_position: 'front_left',
+        driver_position: 'front_right',
+        cabin: {
+          enabled: false,
+          start_seat: draft.cabin?.start_seat ?? 1,
+          end_seat: draft.cabin?.end_seat ?? 2,
+          door_position_relative: 'door_below_cabin',
+        },
+      })
+      setDraft(turnedOff)
+      return
+    }
+    const nextStart =
+      draft.cabin?.start_seat && draft.cabin.start_seat >= 1
+        ? draft.cabin.start_seat
+        : 1
+    const nextEnd =
+      draft.cabin?.end_seat && draft.cabin.end_seat >= nextStart
+        ? draft.cabin.end_seat
+        : Math.min(nextStart + 1, 99)
+    const nextCabin: CabinConfig = {
+      enabled: true,
+      start_seat: nextStart,
+      end_seat: nextEnd,
+      door_position_relative: 'door_below_cabin',
+    }
+    setCabinStartRaw(String(nextCabin.start_seat))
+    setCabinEndRaw(String(nextCabin.end_seat))
+    setDraft(cascadeDeckFromCabin(draft, nextCabin))
+  }
+
+  const updateCabinRange = (field: 'start_seat' | 'end_seat', raw: string) => {
+    const digits = raw.replace(/[^0-9]/g, '').slice(0, 2)
+    if (field === 'start_seat') {
+      setCabinStartRaw(digits)
+    } else {
+      setCabinEndRaw(digits)
+    }
+    const parsed = digits ? parseInt(digits, 10) : 0
+    const nextCabin: CabinConfig = {
+      enabled: true,
+      start_seat: draft.cabin?.start_seat ?? 1,
+      end_seat: draft.cabin?.end_seat ?? 2,
+      door_position_relative: 'door_below_cabin',
+      [field]: parsed,
+    }
+    setDraft(cascadeDeckFromCabin(draft, nextCabin))
+  }
+
+  const handleAutoNumber = () => {
+    const next = autoNumberCustomLayout(draft)
+    if (next.cabin) {
+      setCabinStartRaw(String(next.cabin.start_seat))
+      setCabinEndRaw(String(next.cabin.end_seat))
+    }
+    setDraft(next)
+  }
+
+  const handleResetDefault = () => {
+    const next = defaultToCustomLayout(vehicle.capacity_seats || 30)
+    setCabinStartRaw('1')
+    setCabinEndRaw('2')
+    setDraft(next)
   }
 
   const updateCell = (rowIdx: number, cellIdx: number, raw: string) => {
     const val = parseCellInput(raw)
-    setDraft((prev) => {
-      const nextRows = prev.rows.map((row, rIdx) => {
-        if (rIdx !== rowIdx) return row
-        if (row.kind === 'standard') {
-          const cells = [...row.cells] as [number | null, number | null, number | null, number | null]
-          cells[cellIdx] = val
-          return { kind: 'standard' as const, cells }
-        }
-        const cells = [...row.cells]
-        cells[cellIdx] = val
-        return { kind: 'last_row' as const, cells }
-      })
-      return { ...prev, rows: nextRows }
-    })
+    setDraft((prev) => cascadeCustomLayoutFromCell(prev, rowIdx, cellIdx, val))
   }
 
   const addRow = (kind: 'standard' | 'last_row') => {
@@ -214,100 +293,81 @@ export default function SeatLayoutEditor({
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#f8fafb] grid grid-cols-1 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] gap-6">
           {/* Left Column: Structured Tables */}
           <div className="space-y-5">
-            {/* Table 1: Door & Driver Placement */}
+            {/* Table 1: Cabin Seats */}
             <div className="bg-white rounded-2xl border border-[#bfc9c4]/40 overflow-hidden shadow-sm">
-              <div className="px-4 py-3 bg-[#f2f4f5] border-b border-[#bfc9c4]/30 flex items-center justify-between">
+              <div className="px-4 py-3 bg-[#f2f4f5] border-b border-[#bfc9c4]/30 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#00342b]">
-                  1. Front Cabin: Door &amp; Driver Seat
+                  1. Cabin Seats
                 </h3>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDoorSide(
-                      draft.door_position === 'front_left' ? 'front_right' : 'front_left'
-                    )
-                  }
-                  className="text-xs font-bold text-[#006493] hover:underline flex items-center gap-1"
-                >
-                  <span className="material-symbols-outlined text-[15px]">swap_horiz</span>
-                  Swap Sides
-                </button>
               </div>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="bg-[#f8fafb] text-[11px] uppercase tracking-wider text-[#3f4945] border-b border-[#bfc9c4]/30">
-                    <th className="py-2.5 px-4 text-left font-bold">Element</th>
-                    <th className="py-2.5 px-4 text-center font-bold">Front Left</th>
-                    <th className="py-2.5 px-4 text-center font-bold">Front Right</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#bfc9c4]/20">
-                  <tr>
-                    <td className="py-3 px-4 font-bold text-[#00342b] flex items-center gap-2">
-                      <span className="material-symbols-outlined text-[18px] text-[#004d40]">
-                        sensor_door
-                      </span>
-                      Entry Door
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <button
-                        type="button"
-                        onClick={() => setDoorSide('front_left')}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition ${
-                          draft.door_position === 'front_left'
-                            ? 'bg-[#004d40] text-white border-[#004d40]'
-                            : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-gray-50'
+              <div className="p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={toggleCabin}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition flex items-center gap-1.5 ${
+                      cabinEnabled
+                        ? 'bg-[#004d40] text-white border-[#004d40]'
+                        : 'bg-white text-[#3f4945] border-[#bfc9c4]/70 hover:bg-gray-50'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[15px]">
+                      {cabinEnabled ? 'check_box' : 'check_box_outline_blank'}
+                    </span>
+                    {cabinEnabled ? 'Cabin Enabled' : 'Add Cabin Seats'}
+                  </button>
+                  {cabinEnabled && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="font-semibold text-[#3f4945]">Seats</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={2}
+                        value={cabinStartRaw}
+                        onChange={(e) => updateCabinRange('start_seat', e.target.value)}
+                        aria-label="Cabin start seat number"
+                        placeholder="From"
+                        className={`w-12 h-8 text-center rounded-lg border font-bold text-xs tabular-nums outline-none transition ${
+                          cabinHasDuplicate || !draft.cabin?.start_seat
+                            ? 'border-red-500 bg-red-50 text-red-800 ring-1 ring-red-400'
+                            : 'border-[#004d40]/40 bg-[#f0f9f6] text-[#00342b] focus:border-[#00affe] focus:ring-2 focus:ring-[#00affe]/30'
                         }`}
-                      >
-                        {draft.door_position === 'front_left' ? 'Placed Here' : 'Place Left'}
-                      </button>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <button
-                        type="button"
-                        onClick={() => setDoorSide('front_right')}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition ${
-                          draft.door_position === 'front_right'
-                            ? 'bg-[#004d40] text-white border-[#004d40]'
-                            : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-gray-50'
+                      />
+                      <span className="font-bold text-[#3f4945]">to</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={2}
+                        value={cabinEndRaw}
+                        onChange={(e) => updateCabinRange('end_seat', e.target.value)}
+                        aria-label="Cabin end seat number"
+                        placeholder="To"
+                        className={`w-12 h-8 text-center rounded-lg border font-bold text-xs tabular-nums outline-none transition ${
+                          cabinHasDuplicate || !draft.cabin?.end_seat
+                            ? 'border-red-500 bg-red-50 text-red-800 ring-1 ring-red-400'
+                            : 'border-[#004d40]/40 bg-[#f0f9f6] text-[#00342b] focus:border-[#00affe] focus:ring-2 focus:ring-[#00affe]/30'
                         }`}
-                      >
-                        {draft.door_position === 'front_right' ? 'Placed Here' : 'Place Right'}
-                      </button>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 px-4 font-bold text-[#00342b] flex items-center gap-2">
-                      <span className="material-symbols-outlined text-[18px] text-slate-600">
-                        airline_seat_recline_normal
-                      </span>
-                      Driver Seat (Excluded)
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <span
-                        className={`inline-flex px-3 py-1 rounded-lg text-xs font-bold ${
-                          draft.driver_position === 'front_left'
-                            ? 'bg-slate-800 text-white'
-                            : 'text-gray-400'
-                        }`}
-                      >
-                        {draft.driver_position === 'front_left' ? 'Driver Here' : '—'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <span
-                        className={`inline-flex px-3 py-1 rounded-lg text-xs font-bold ${
-                          draft.driver_position === 'front_right'
-                            ? 'bg-slate-800 text-white'
-                            : 'text-gray-400'
-                        }`}
-                      >
-                        {draft.driver_position === 'front_right' ? 'Driver Here' : '—'}
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+                      />
+                      {cabinSeatCount > 0 && cabinSeatCount <= 10 && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                            cabinHasDuplicate
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-[#e2f1ec] text-[#004d40]'
+                          }`}
+                        >
+                          {cabinSeatCount} seat{cabinSeatCount === 1 ? '' : 's'}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {cabinEnabled && (
+                  <p className="text-[11px] text-[#3f4945]">
+                    Updating the cabin range or any seat number auto-continues all following seats.
+                  </p>
+                )}
+              </div>
             </div>
 
             {/* Validation Banner */}
@@ -327,19 +387,19 @@ export default function SeatLayoutEditor({
             <div className="bg-white rounded-2xl border border-[#bfc9c4]/40 overflow-hidden shadow-sm">
               <div className="px-4 py-3 bg-[#f2f4f5] border-b border-[#bfc9c4]/30 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#00342b]">
-                  2. Row-by-Row Seat Arrangement (Integers Only, Blank = Gap)
+                  2. Row-by-Row Seat Arrangement (Auto-Continues, Blank = Gap)
                 </h3>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setDraft((prev) => autoNumberCustomLayout(prev))}
+                    onClick={handleAutoNumber}
                     className="px-2.5 py-1 rounded-lg bg-white border border-[#bfc9c4]/60 text-[#00342b] text-[11px] font-bold hover:bg-gray-50 transition"
                   >
                     Auto-Number 1..N
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDraft(defaultToCustomLayout(vehicle.capacity_seats || 30))}
+                    onClick={handleResetDefault}
                     className="px-2.5 py-1 rounded-lg bg-white border border-[#bfc9c4]/60 text-[#3f4945] text-[11px] font-bold hover:bg-gray-50 transition"
                   >
                     Reset Default

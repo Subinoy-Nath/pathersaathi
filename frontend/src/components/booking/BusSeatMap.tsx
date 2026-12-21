@@ -2,6 +2,7 @@
 
 import React, { useMemo } from 'react'
 import {
+  BusSeatCabin,
   CustomBusSeatLayout,
   customToBusSeatLayout,
   generateBusSeatLayout,
@@ -22,12 +23,16 @@ function SeatButton({
   isSelected,
   disabled,
   onToggle,
+  compact = false,
+  labelPrefix = 'Seat',
 }: {
   seatNumber: number
   isSold: boolean
   isSelected: boolean
   disabled?: boolean
   onToggle: (seatNumber: number) => void
+  compact?: boolean
+  labelPrefix?: string
 }) {
   const isBlocked = isSold || Boolean(disabled)
 
@@ -44,10 +49,10 @@ function SeatButton({
     : 'bg-[#004d40]/15 group-hover:bg-[#00affe]/50'
 
   const label = isSold
-    ? `Seat ${seatNumber} (Sold)`
+    ? `${labelPrefix} ${seatNumber} (Sold)`
     : isSelected
-    ? `Seat ${seatNumber} (Selected)`
-    : `Seat ${seatNumber} (Available)`
+    ? `${labelPrefix} ${seatNumber} (Selected)`
+    : `${labelPrefix} ${seatNumber} (Available)`
 
   return (
     <button
@@ -60,11 +65,13 @@ function SeatButton({
       onClick={() => {
         if (!isBlocked) onToggle(seatNumber)
       }}
-      className={`group relative flex flex-col items-center justify-center h-11 sm:h-12 w-full rounded-xl border-2 font-bold text-sm tabular-nums transition-all duration-150 select-none ${stateClasses}`}
+      className={`group relative flex flex-col items-center justify-center ${
+        compact ? 'h-9 sm:h-10 rounded-lg text-xs' : 'h-11 sm:h-12 rounded-xl text-sm'
+      } w-full border-2 font-bold tabular-nums transition-all duration-150 select-none ${stateClasses}`}
     >
       <span
         aria-hidden="true"
-        className={`w-6 h-1 rounded-full mb-0.5 transition-colors ${headrestClasses}`}
+        className={`${compact ? 'w-4' : 'w-6'} h-1 rounded-full mb-0.5 transition-colors ${headrestClasses}`}
       />
       <span className={isSold ? 'line-through decoration-slate-500/70' : ''}>
         {seatNumber}
@@ -73,13 +80,76 @@ function SeatButton({
   )
 }
 
-function DoorBadge() {
+function DoorBadge({ fullWidth = false }: { fullWidth?: boolean }) {
   return (
-    <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#e6ecea] border border-[#004d40]/15 text-[10px] font-bold uppercase tracking-wider text-[#3f4945]">
+    <div
+      className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#e6ecea] border border-[#004d40]/15 text-[10px] font-bold uppercase tracking-wider text-[#3f4945] ${
+        fullWidth ? 'w-full' : ''
+      }`}
+    >
       <span className="material-symbols-outlined text-[15px] text-[#004d40]">
         sensor_door
       </span>
       <span>Door</span>
+    </div>
+  )
+}
+
+function CabinBlock({
+  cabin,
+  soldSet,
+  selectedSet,
+  disabled,
+  onToggleSeat,
+}: {
+  cabin: BusSeatCabin
+  soldSet: Set<number>
+  selectedSet: Set<number>
+  disabled?: boolean
+  onToggleSeat: (seatNumber: number) => void
+}) {
+  const count = cabin.seats.length
+  const gridColsClass =
+    count === 1
+      ? 'grid-cols-1 max-w-[68px]'
+      : count === 2
+      ? 'grid-cols-2'
+      : count === 3
+      ? 'grid-cols-3'
+      : 'grid-cols-4'
+
+  const rangeLabel =
+    cabin.startSeat === cabin.endSeat
+      ? `${cabin.startSeat}`
+      : `${cabin.startSeat}–${cabin.endSeat}`
+
+  return (
+    <div
+      className="w-full rounded-xl border border-dashed border-[#004d40]/30 bg-[#e8f2ef]/80 p-2"
+      aria-label={`Cabin seats ${rangeLabel}`}
+    >
+      <div className="flex items-center justify-between gap-2 mb-1.5 px-0.5">
+        <span className="text-[9px] font-extrabold uppercase tracking-wider text-[#004d40]">
+          Cabin
+        </span>
+        <span className="text-[9px] font-bold text-[#3f4945] tabular-nums">
+          {rangeLabel}
+        </span>
+      </div>
+      <div className={`grid ${gridColsClass} gap-1.5`}>
+        {cabin.seats.map((seatNumber) => (
+          <SeatButton
+            key={`cabin-${seatNumber}`}
+            seatNumber={seatNumber}
+            isSold={soldSet.has(seatNumber)}
+            isSelected={selectedSet.has(seatNumber)}
+            disabled={disabled}
+            onToggle={onToggleSeat}
+            compact
+            labelPrefix="Cabin Seat"
+          />
+        ))}
+      </div>
     </div>
   )
 }
@@ -133,8 +203,6 @@ export default function BusSeatMap({
   const soldSet = useMemo(() => new Set(occupiedSeats), [occupiedSeats])
   const selectedSet = useMemo(() => new Set(selectedSeats), [selectedSeats])
 
-  const doorOnLeft = layout.doorPosition === 'front_left'
-
   return (
     <div className="w-full flex flex-col items-center">
       {/* Legend */}
@@ -161,18 +229,29 @@ export default function BusSeatMap({
           Front
         </div>
 
-        {/* Door & Driver Row (excluded from seat numbering) */}
-        <div className="flex items-center justify-between pb-3.5 mb-3.5 border-b-2 border-dashed border-[#004d40]/15">
-          {doorOnLeft ? (
-            <>
-              <DoorBadge />
-              <DriverBadge />
-            </>
+        {/* Front Section: Cabin + Fixed Door below (Left) and Fixed Driver (Right) */}
+        <div className="pb-3.5 mb-3.5 border-b-2 border-dashed border-[#004d40]/15">
+          {layout.cabin ? (
+            <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2.5 items-stretch">
+              <div className="flex flex-col gap-2 min-w-0 justify-between">
+                <CabinBlock
+                  cabin={layout.cabin}
+                  soldSet={soldSet}
+                  selectedSet={selectedSet}
+                  disabled={disabled}
+                  onToggleSeat={onToggleSeat}
+                />
+                <DoorBadge fullWidth />
+              </div>
+              <div className="flex items-center">
+                <DriverBadge />
+              </div>
+            </div>
           ) : (
-            <>
-              <DriverBadge />
+            <div className="flex items-center justify-between">
               <DoorBadge />
-            </>
+              <DriverBadge />
+            </div>
           )}
         </div>
 

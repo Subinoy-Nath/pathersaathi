@@ -175,7 +175,7 @@ export async function fetchTodaySchedulesFresh(
         estimated_duration_mins,
         origin:locations!routes_origin_id_fkey ( id, name ),
         destination:locations!routes_destination_id_fkey ( id, name ),
-        route_stops ( stop_order, custom_name, location:locations ( name ) )
+        route_stops ( stop_order, location_id, custom_name, location:locations ( id, name ) )
       )
     `
     )
@@ -196,6 +196,6 @@ export async function fetchTodaySchedulesFresh(
  */
 export const getCachedTodaySchedulesRaw = unstable_cache(
   fetchTodaySchedulesFresh,
-  ['public-today-schedules-v2'],
+  ['public-today-schedules-v3'],
   { revalidate: 10, tags: ['schedules'] }
 )

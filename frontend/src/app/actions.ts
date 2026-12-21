@@ -487,6 +487,40 @@ export async function createTicketBooking(formData: FormData) {
 
 
 // --- Whole Vehicle Booking ---
+export async function getReservedWholeVehicles(travelDate: string): Promise<{
+  success: boolean
+  reservedVehicleIds: string[]
+  warning?: string
+}> {
+  const trimmedDate = (travelDate || '').trim()
+  if (!isValidIsoDate(trimmedDate)) {
+    return {
+      success: false,
+      reservedVehicleIds: [],
+      warning: 'Please select a valid travel date.',
+    }
+  }
+
+  const supabase = await createClient()
+  const { data, error } = await supabase.rpc('get_reserved_whole_vehicles', {
+    p_travel_date: trimmedDate,
+  })
+
+  if (error) {
+    console.error('[getReservedWholeVehicles] RPC failed:', error)
+    return {
+      success: false,
+      reservedVehicleIds: [],
+      warning: 'Could not verify bus availability for this date right now. Please try again.',
+    }
+  }
+
+  return {
+    success: true,
+    reservedVehicleIds: Array.isArray(data) ? data : [],
+  }
+}
+
 export async function createWholeVehicleBooking(formData: FormData) {
   try {
     const unavailableReason = await ensureBookingChannelAvailable('whole_bus')
@@ -531,20 +565,14 @@ export async function createWholeVehicleBooking(formData: FormData) {
       return { success: false, error: 'Please select between 1 and 5 vehicles.' }
     }
 
-    // Validate UUID format
+    // Validate UUID format and deduplicate
     if (!vehicleIds.every(isValidUuid)) {
       return { success: false, error: 'Invalid vehicle selection.' }
     }
+    const uniqueVehicleIds = Array.from(new Set(vehicleIds))
 
-    const travelDateObj = new Date(travelDate)
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-
-    if (isNaN(travelDateObj.getTime())) {
-      return { success: false, error: 'Invalid travel date provided.' }
-    }
-
-    if (travelDateObj < today) {
+    const { todayDateStr } = await getTodayIstRange()
+    if (travelDate < todayDateStr) {
       return { success: false, error: 'Travel date must be today or in the future.' }
     }
 
@@ -552,7 +580,7 @@ export async function createWholeVehicleBooking(formData: FormData) {
     const { data: vehicles, error: vehicleError } = await supabase
       .from('vehicles')
       .select('id, name, owner_id, users(whatsapp_number)')
-      .in('id', vehicleIds)
+      .in('id', uniqueVehicleIds)
       .eq('is_active', true)
       .is('deleted_at', null)
 
@@ -560,7 +588,7 @@ export async function createWholeVehicleBooking(formData: FormData) {
       return { success: false, error: 'Database error verifying vehicles.' }
     }
 
-    if (!vehicles || vehicles.length !== vehicleIds.length) {
+    if (!vehicles || vehicles.length !== uniqueVehicleIds.length) {
       return { success: false, error: 'One or more selected vehicles are not available.' }
     }
 
@@ -568,15 +596,29 @@ export async function createWholeVehicleBooking(formData: FormData) {
     const bookingReference = generateBookingReference()
 
     const { error: rpcError } = await supabase.rpc('book_whole_vehicle_atomic', {
-      p_vehicle_ids: vehicleIds,
-      p_travel_date: travelDateObj.toISOString().split('T')[0],
+      p_vehicle_ids: uniqueVehicleIds,
+      p_travel_date: travelDate,
       p_occasion: occasion.trim(),
       p_customer_id: user.id,
       p_booking_reference: bookingReference
     })
 
     if (rpcError) {
-      return { success: false, error: 'Failed to create booking. Please try again.' }
+      if (rpcError.message?.includes('VEHICLE_ALREADY_RESERVED')) {
+        return {
+          success: false,
+          reservedConflict: true,
+          error: 'One or more selected buses are already reserved for this date. Please choose another date or bus.',
+        }
+      }
+      return {
+        success: false,
+        error: getSafeErrorMessage(
+          rpcError,
+          'Failed to create booking. Please try again.',
+          'createWholeVehicleBooking:rpc'
+        ),
+      }
     }
 
     revalidatePath('/')
@@ -634,7 +676,12 @@ export interface TodayScheduleItem {
     estimated_duration_mins: number | null
     origin: { id?: string; name: string } | null
     destination: { id?: string; name: string } | null
-    route_stops?: { stop_order: number; custom_name?: string; location?: { name: string } }[] | null
+    route_stops?: {
+      stop_order: number
+      location_id?: string | null
+      custom_name?: string
+      location?: { id?: string; name: string } | null
+    }[] | null
   } | null
 }
 

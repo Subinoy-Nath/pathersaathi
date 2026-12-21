@@ -45,6 +45,59 @@ function isAllowedVehicleImageUrl(url: string): boolean {
   return url.startsWith(prefix) && !url.includes('..')
 }
 
+async function uploadVehiclePhoto(
+  supabase: SupabaseClient,
+  ownerId: string,
+  photoFile: File,
+  fileLabel: string,
+  logContext: string
+): Promise<{ publicUrl?: string; objectPath?: string; error?: string }> {
+  if (photoFile.size > MAX_VEHICLE_IMAGE_BYTES) {
+    return { error: 'Photo is too large. Maximum allowed size is 2 MB.' }
+  }
+
+  const mimeExt = ALLOWED_IMAGE_MIME_TYPES[photoFile.type]
+  if (!mimeExt) {
+    return { error: 'Only JPG, PNG, or WebP images are allowed.' }
+  }
+
+  const arrayBuffer = await photoFile.arrayBuffer()
+  const bytes = new Uint8Array(arrayBuffer)
+  const detectedExt = detectImageExtensionFromBytes(bytes)
+  if (!detectedExt) {
+    return { error: 'Uploaded file is not a valid JPG, PNG, or WebP image.' }
+  }
+
+  const objectPath = `${ownerId}/${fileLabel}-${Date.now()}.${detectedExt}`
+  const { error: uploadErr } = await supabase.storage
+    .from('vehicle-images')
+    .upload(objectPath, bytes, {
+      contentType:
+        detectedExt === 'jpg'
+          ? 'image/jpeg'
+          : detectedExt === 'png'
+          ? 'image/png'
+          : 'image/webp',
+      upsert: true,
+      cacheControl: '3600',
+    })
+
+  if (uploadErr) {
+    return {
+      error: getSafeErrorMessage(
+        uploadErr,
+        'Could not upload bus photo. Please try again.',
+        logContext
+      ),
+    }
+  }
+
+  const { data: publicUrlData } = supabase.storage
+    .from('vehicle-images')
+    .getPublicUrl(objectPath)
+  return { publicUrl: publicUrlData.publicUrl, objectPath }
+}
+
 /**
  * Upsert a vehicle. If vehicleId is provided, updates existing; otherwise creates new.
  * owner_id is ALWAYS set server-side from auth.uid().
@@ -71,12 +124,13 @@ export async function upsertVehicle(formData: FormData) {
 
   // 3. Extract and validate ONLY whitelisted fields
   const vehicleId = formData.get('vehicle_id') as string | null
-  const name = (formData.get('name') as string)?.trim()
+  const name = sanitizePlainText(formData.get('name'), 100)
   const vehicle_type = (formData.get('vehicle_type') as string)?.trim() || 'bus'
   const capacity_seats_str = formData.get('capacity_seats') as string
-  const features = (formData.get('features') as string)?.trim() || null
-  const registration_number = (formData.get('registration_number') as string)?.trim() || null
-  const image_url = (formData.get('image_url') as string)?.trim() || null
+  const features = sanitizePlainText(formData.get('features'), 160) || null
+  const registration_number = sanitizePlainText(formData.get('registration_number'), 40) || null
+  let image_url = (formData.get('image_url') as string)?.trim() || null
+  const photoEntry = formData.get('photo')
   const is_active = formData.get('is_active') === 'true'
 
   // Validate required fields
@@ -96,6 +150,24 @@ export async function upsertVehicle(formData: FormData) {
   // Validate image_url: relative /images/ path or uploaded vehicle-images storage URL
   if (image_url && !isAllowedVehicleImageUrl(image_url)) {
     return { success: false, error: 'Image URL must be a valid bus image path.' }
+  }
+
+  // Upload photo if provided
+  let uploadedObjectPath: string | null = null
+  if (photoEntry instanceof File && photoEntry.size > 0) {
+    const fileLabel = vehicleId && UUID_REGEX.test(vehicleId) ? vehicleId : 'new-bus'
+    const uploadRes = await uploadVehiclePhoto(
+      supabase,
+      user.id,
+      photoEntry,
+      fileLabel,
+      'upsertVehicle:upload'
+    )
+    if (uploadRes.error || !uploadRes.publicUrl) {
+      return { success: false, error: uploadRes.error || 'Could not upload bus photo. Please try again.' }
+    }
+    image_url = uploadRes.publicUrl
+    uploadedObjectPath = uploadRes.objectPath || null
   }
 
   // 4. Build whitelisted payload — owner_id is ALWAYS from auth
@@ -119,6 +191,9 @@ export async function upsertVehicle(formData: FormData) {
       .single()
 
     if (existing?.owner_id !== user.id) {
+      if (uploadedObjectPath) {
+        await supabase.storage.from('vehicle-images').remove([uploadedObjectPath]).catch(() => {})
+      }
       return { success: false, error: 'You can only update your own vehicles.' }
     }
 
@@ -128,6 +203,9 @@ export async function upsertVehicle(formData: FormData) {
       .eq('id', vehicleId)
 
     if (updateError) {
+      if (uploadedObjectPath) {
+        await supabase.storage.from('vehicle-images').remove([uploadedObjectPath]).catch(() => {})
+      }
       return { success: false, error: getSafeErrorMessage(updateError, 'Failed to update vehicle. Please try again.', 'upsertVehicle:update') }
     }
   } else {
@@ -137,6 +215,9 @@ export async function upsertVehicle(formData: FormData) {
       .insert(payload)
 
     if (insertError) {
+      if (uploadedObjectPath) {
+        await supabase.storage.from('vehicle-images').remove([uploadedObjectPath]).catch(() => {})
+      }
       return { success: false, error: getSafeErrorMessage(insertError, 'Failed to add vehicle. Please try again.', 'upsertVehicle:insert') }
     }
   }
@@ -145,6 +226,7 @@ export async function upsertVehicle(formData: FormData) {
   updateTag('schedules')
   revalidatePath('/operator/fleet')
   revalidatePath('/operator')
+  revalidatePath('/')
   return { success: true }
 }
 
@@ -1773,51 +1855,20 @@ export async function updateVehicleDetails(formData: FormData) {
   let nextImageUrl: string | null = removePhoto ? null : existing.image_url
 
   if (photoEntry instanceof File && photoEntry.size > 0) {
-    if (photoEntry.size > MAX_VEHICLE_IMAGE_BYTES) {
-      return { success: false, error: 'Photo is too large. Maximum allowed size is 2 MB.' }
-    }
-
-    const mimeExt = ALLOWED_IMAGE_MIME_TYPES[photoEntry.type]
-    if (!mimeExt) {
-      return { success: false, error: 'Only JPG, PNG, or WebP images are allowed.' }
-    }
-
-    const arrayBuffer = await photoEntry.arrayBuffer()
-    const bytes = new Uint8Array(arrayBuffer)
-    const detectedExt = detectImageExtensionFromBytes(bytes)
-    if (!detectedExt) {
-      return { success: false, error: 'Uploaded file is not a valid JPG, PNG, or WebP image.' }
-    }
-
-    const objectPath = `${user.id}/${vehicleId}-${Date.now()}.${detectedExt}`
-    const { error: uploadErr } = await supabase.storage
-      .from('vehicle-images')
-      .upload(objectPath, bytes, {
-        contentType:
-          detectedExt === 'jpg'
-            ? 'image/jpeg'
-            : detectedExt === 'png'
-            ? 'image/png'
-            : 'image/webp',
-        upsert: true,
-        cacheControl: '3600',
-      })
-
-    if (uploadErr) {
+    const uploadRes = await uploadVehiclePhoto(
+      supabase,
+      user.id,
+      photoEntry,
+      vehicleId,
+      'updateVehicleDetails:upload'
+    )
+    if (uploadRes.error || !uploadRes.publicUrl) {
       return {
         success: false,
-        error: getSafeErrorMessage(
-          uploadErr,
-          'Could not upload bus photo. Please try again.',
-          'updateVehicleDetails:upload'
-        ),
+        error: uploadRes.error || 'Could not upload bus photo. Please try again.',
       }
     }
-
-    const { data: publicUrlData } = supabase.storage
-      .from('vehicle-images')
-      .getPublicUrl(objectPath)
-    nextImageUrl = publicUrlData.publicUrl
+    nextImageUrl = uploadRes.publicUrl
   }
 
   const { error: updateErr } = await supabase

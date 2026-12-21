@@ -9,6 +9,8 @@ import {
   validateCustomSeatLayout,
   customToBusSeatLayout,
   autoNumberCustomLayout,
+  cascadeCustomLayoutFromCell,
+  cascadeDeckFromCabin,
 } from '../lib/busSeatLayout'
 
 describe('generateBusSeatLayout', () => {
@@ -138,7 +140,7 @@ describe('customBusSeatLayout', () => {
     assert.equal(validateCustomSeatLayout(sameSide).valid, false)
   })
 
-  it('auto-numbers occupied cells and converts to renderable layout', () => {
+  it('auto-numbers occupied cells and keeps driver fixed at front_right', () => {
     const custom = autoNumberCustomLayout({
       version: 1,
       door_position: 'front_right',
@@ -149,8 +151,116 @@ describe('customBusSeatLayout', () => {
       ],
     })
     const renderable = customToBusSeatLayout(custom)
-    assert.equal(renderable.doorPosition, 'front_right')
-    assert.equal(renderable.driverPosition, 'front_left')
+    assert.equal(renderable.doorPosition, 'front_left')
+    assert.equal(renderable.driverPosition, 'front_right')
     assert.deepEqual(getAllSeatNumbersFromLayout(renderable), [1, 2, 3, 4, 5, 6, 7, 8])
+  })
+
+  it('supports cabin seat range with door above or below cabin and detects duplicates', () => {
+    const withCabin = {
+      version: 1 as const,
+      door_position: 'front_left' as const,
+      driver_position: 'front_right' as const,
+      cabin: {
+        enabled: true,
+        start_seat: 1,
+        end_seat: 3,
+        door_position_relative: 'door_below_cabin' as const,
+      },
+      rows: [
+        { kind: 'standard' as const, cells: [4, 5, 6, 7] as [number, number, number, number] },
+        { kind: 'last_row' as const, cells: [8, 9, 10, 11, 12] },
+      ],
+    }
+
+    const res = validateCustomSeatLayout(withCabin)
+    assert.equal(res.valid, true)
+    assert.equal(res.seatCount, 12)
+    assert.equal(res.maxSeatNumber, 12)
+
+    const renderable = customToBusSeatLayout(res.layout!)
+    assert.equal(renderable.driverPosition, 'front_right')
+    assert.equal(renderable.cabin?.doorOrder, 'door_below_cabin')
+    assert.deepEqual(renderable.cabin?.seats, [1, 2, 3])
+    assert.deepEqual(getAllSeatNumbersFromLayout(renderable), [
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    ])
+
+    // Duplicate between cabin (1..3) and row 1 (3) must be rejected
+    const dupCabin = {
+      ...withCabin,
+      rows: [
+        { kind: 'standard' as const, cells: [3, 5, 6, 7] as [number, number, number, number] },
+      ],
+    }
+    const dupRes = validateCustomSeatLayout(dupCabin)
+    assert.equal(dupRes.valid, false)
+    assert.deepEqual(dupRes.duplicateSeats, [3])
+
+    // Auto-number renumbers cabin first, then deck rows
+    const renumbered = autoNumberCustomLayout({
+      ...withCabin,
+      cabin: { ...withCabin.cabin, start_seat: 10, end_seat: 12 },
+      rows: [{ kind: 'standard', cells: [null, 20, 21, 22] }],
+    })
+    assert.equal(renumbered.cabin?.start_seat, 1)
+    assert.equal(renumbered.cabin?.end_seat, 3)
+    assert.deepEqual(renumbered.rows[0].cells, [null, 4, 5, 6])
+
+    // Invalid ranges rejected
+    assert.equal(
+      validateCustomSeatLayout({
+        ...withCabin,
+        cabin: { ...withCabin.cabin, start_seat: 5, end_seat: 2 },
+      }).valid,
+      false
+    )
+    assert.equal(
+      validateCustomSeatLayout({
+        ...withCabin,
+        cabin: { ...withCabin.cabin, start_seat: 1, end_seat: 15 },
+      }).valid,
+      false
+    )
+  })
+
+  it('fixes door below cabin and auto-continues seat numbers after edits', () => {
+    const base = {
+      version: 1 as const,
+      door_position: 'front_left' as const,
+      driver_position: 'front_right' as const,
+      cabin: {
+        enabled: true,
+        start_seat: 1,
+        end_seat: 2,
+        door_position_relative: 'door_above_cabin' as const,
+      },
+      rows: [
+        { kind: 'standard' as const, cells: [3, null, 4, 5] as [number, number | null, number, number] },
+        { kind: 'last_row' as const, cells: [6, 7, 8, 9, 10] },
+      ],
+    }
+
+    // Even if input says door_above_cabin, rendered layout fixes it below cabin
+    const rendered = customToBusSeatLayout(base)
+    assert.equal(rendered.driverPosition, 'front_right')
+    assert.equal(rendered.doorPosition, 'front_left')
+    assert.equal(rendered.cabin?.doorOrder, 'door_below_cabin')
+
+    // Updating cabin range 1..2 -> 1..4 cascades all non-null deck cells (preserving null gap)
+    const afterCabin = cascadeDeckFromCabin(base, { ...base.cabin, end_seat: 4 })
+    assert.equal(afterCabin.cabin?.door_position_relative, 'door_below_cabin')
+    assert.deepEqual(afterCabin.rows[0].cells, [5, null, 6, 7])
+    assert.deepEqual(afterCabin.rows[1].cells, [8, 9, 10, 11, 12])
+
+    // Updating Row 1 C3 (6) -> 10 cascades only subsequent occupied cells
+    const afterCell = cascadeCustomLayoutFromCell(afterCabin, 0, 2, 10)
+    assert.deepEqual(afterCell.rows[0].cells, [5, null, 10, 11])
+    assert.deepEqual(afterCell.rows[1].cells, [12, 13, 14, 15, 16])
+
+    // Clearing a cell to null preserves subsequent numbers
+    const afterClear = cascadeCustomLayoutFromCell(afterCell, 0, 2, null)
+    assert.deepEqual(afterClear.rows[0].cells, [5, null, null, 11])
+    assert.deepEqual(afterClear.rows[1].cells, [12, 13, 14, 15, 16])
   })
 })

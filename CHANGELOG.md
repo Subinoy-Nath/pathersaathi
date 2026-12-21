@@ -5,20 +5,23 @@
 
 ---
 
-# December 21, 2026 — Simplified Live Map, Background GPS, Universal Loading States, Custom Seat Layouts & Bus Photo Uploads
+# December 21, 2026 — Live Tracking Search, Charter Availability, Cabin Seats, Shared Bus Photo Upload & Polish
 
 **Date**: December 21, 2026 (2026-12-21)  
 **Author**: Subinoy Nath  
-**Milestone**: Customer + Bus Live Map, Allotted-Bus-Only Driver Console, Universal Processing Indicators, Operator Seat Layout Editor & Bus Editing with Photo Upload  
+**Milestone**: Whole-Bus Reserved Availability, Cabin Seat Range & Auto-Continuation, Shared Photo Upload in Add Bus, Track Bus Live Pickup/Destination Search, Customer + Bus Map, Background GPS, Universal Loading States & Custom Seat Layouts  
 **Files Modified**:
 - `supabase/migrations/20261221000001_vehicle_custom_seat_layout.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261221000002_vehicle_images_bucket.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261221000003_whole_vehicle_availability.sql` (new, applied to remote Supabase)
 - `frontend/next.config.ts`
 - `frontend/src/types/database.types.ts`
 - `frontend/src/lib/busSeatLayout.ts`
+- `frontend/src/lib/cachedPublicData.ts`
 - `frontend/src/tests/busSeatLayout.test.ts`
 - `frontend/src/components/operator/SeatLayoutEditor.tsx` (new)
 - `frontend/src/components/operator/EditVehicleModal.tsx` (new)
+- `frontend/src/components/operator/VehiclePhotoUploadField.tsx` (new)
 - `frontend/src/components/booking/BusSeatMap.tsx`
 - `frontend/src/components/booking/SeatSelectionModal.tsx`
 - `frontend/src/components/map/LeafletMapInner.tsx`
@@ -26,6 +29,7 @@
 - `frontend/src/components/ClearHistoryButton.tsx`
 - `frontend/src/components/CustomerCancelButton.tsx`
 - `frontend/src/components/Navbar.tsx`
+- `frontend/src/app/page.tsx`
 - `frontend/src/app/bookings/track/[scheduleId]/page.tsx`
 - `frontend/src/app/globals.css`
 - `frontend/src/app/HomeClient.tsx`
@@ -91,9 +95,39 @@ Simplified the passenger live tracking map to display only the live bus pointer 
   - Displays clear photo specs (**JPG / PNG / WebP • Best `1200 × 800 px` (3:2 landscape, min `600 × 400 px`) • Max `2 MB`**) with live `3:2` preview, dimension/aspect warnings, feature preset pills (`AC`/`Non-AC` mutually exclusive, `Luxury`, `Charging`, `Pushback Seats`, `WiFi`), and active status toggle.
   - Server action `updateVehicleDetails()` checks MIME type, `≤ 2 MB` size, **and image magic bytes** before uploading, and cleans up replaced Storage photos safely without touching static `/images/*` files.
 
-## 7. Verification
-- **Database migrations**: Both `20261221000001_vehicle_custom_seat_layout.sql` and `20261221000002_vehicle_images_bucket.sql` applied cleanly to remote Supabase.
-- **Unit tests**: 27/27 passing (`busSeatLayout.test.ts`, `inputValidation.test.ts`, `errorMessages.test.ts`).
+## 7. Whole-Bus Charter Date Availability ("Reserved" State)
+- **Database Migration** (`supabase/migrations/20261221000003_whole_vehicle_availability.sql`, applied live):
+  - Added privacy-safe RPC `get_reserved_whole_vehicles(p_travel_date)` returning only reserved vehicle UUIDs for active whole-bus bookings (`pending`, `approved`, `completed`; excludes `rejected`, `cancelled`, and soft-deleted rows) with zero PII.
+  - Updated `book_whole_vehicle_atomic` to lock requested vehicle rows (`FOR UPDATE`) and reject concurrent double-bookings for the same bus and date with `VEHICLE_ALREADY_RESERVED`.
+  - Added supporting partial indexes for date-based charter lookups.
+- **Server & UI Integration** (`database.types.ts`, `actions.ts`, `page.tsx`, `HomeClient.tsx`):
+  - Added `getReservedWholeVehicles(travelDate)` and loaded `initialReservedVehicleIds` during SSR for today's date.
+  - Made the **Travel Date** field controlled with stale-response protection, `"Checking availability..."` indicator, automatic deselection of conflicting buses, and a disabled **`Reserved`** button in place of **`Select Bus`** with muted card styling.
+  - Updated `createWholeVehicleBooking` to deduplicate vehicle IDs, validate against IST today's date, handle `VEHICLE_ALREADY_RESERVED` cleanly, and refresh reserved state immediately after submission.
+
+## 8. Cabin Seat Range, Fixed Front Placement & Auto-Continuing Numbers
+- **Seat Layout Engine & Tests** (`busSeatLayout.ts`, `busSeatLayout.test.ts`):
+  - Added `CabinConfig`, `BusSeatCabin`, and `DoorCabinOrder` supporting an optional Cabin seat range (`1–99`, up to 10 seats, duplicate-checked across cabin and deck rows).
+  - Fixed the **Driver** on the front right and **Entry Door** on the front left below the cabin (backward-compatible with older saved JSONB).
+  - Added `cascadeCustomLayoutFromCell()` and `cascadeDeckFromCabin()` so editing the cabin range or any seat number automatically continues subsequent occupied seats while preserving blank gap cells; clearing a cell leaves following numbers intact.
+- **Seat Map & Editor UI** (`BusSeatMap.tsx`, `SeatLayoutEditor.tsx`):
+  - Renders **Cabin** above **Door** on the left side with compact bookable seat buttons and the **Driver** on the right.
+  - Streamlined Section 1 of the operator editor to show **Cabin Seats** only (removed Driver/Door rows and fixed-lock badges from the edit section while keeping them rendered in the layout preview and passenger map).
+
+## 9. Shared Photo Upload in Add Bus
+- **Reusable Upload Field & Helper** (`VehiclePhotoUploadField.tsx`, `EditVehicleModal.tsx`, `FleetClient.tsx`, `operator/fleet/actions.ts`):
+  - Extracted `VehiclePhotoUploadField` (format/size guidance box, live `3:2` preview frame, dimension/aspect warnings, error alerts, Upload/Remove buttons) and reused it in both **Add Bus** and **Edit Bus**.
+  - Extracted `uploadVehiclePhoto(...)` with `2 MB`, MIME, and image magic-byte validation for both `upsertVehicle` and `updateVehicleDetails`, automatic orphan Storage cleanup on failed DB writes, and `revalidatePath('/')`.
+
+## 10. Pickup & Destination Search in Track Bus Live
+- **Route Stop Matching & Filter UI** (`cachedPublicData.ts`, `actions.ts`, `HomeClient.tsx`):
+  - Added `location_id` and `location:locations ( id, name )` to `route_stops` in `fetchTodaySchedulesFresh` (bumped cache key to `public-today-schedules-v3`).
+  - Added **Pickup** (`"Search pickup"`) and **Destination** (`"Search destination"`) `SearchableLocationSelect` filters in the **Track Bus Live** panel with directional stop matching (`pickupOrder < destOrder`), single-stop matching, live match count, **Clear filter**, and an empty-state view with **Show All Runs**.
+
+## 11. Verification
+- **Database migrations**: `20261221000001_vehicle_custom_seat_layout.sql`, `20261221000002_vehicle_images_bucket.sql`, and `20261221000003_whole_vehicle_availability.sql` applied cleanly to remote Supabase.
+- **Live RPC check**: `get_reserved_whole_vehicles('2026-10-02')` returned `HTTP 200 reserved count: 1` (excluding rejected booking); `get_reserved_whole_vehicles('2026-12-21')` returned `HTTP 200 count= 0`.
+- **Unit tests**: `busSeatLayout.test.ts` **19/19 passed** (29/29 across `busSeatLayout.test.ts`, `inputValidation.test.ts`, `errorMessages.test.ts`).
 - **ESLint**: 0 errors, 0 warnings across touched files.
 - **Production build (`next build`)**: Succeeded cleanly with exit code `0`.
 

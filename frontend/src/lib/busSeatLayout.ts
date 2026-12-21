@@ -1,4 +1,19 @@
 export type CabinSide = 'front_left' | 'front_right'
+export type DoorCabinOrder = 'door_above_cabin' | 'door_below_cabin'
+
+export interface CabinConfig {
+  enabled: boolean
+  start_seat: number
+  end_seat: number
+  door_position_relative: DoorCabinOrder
+}
+
+export interface BusSeatCabin {
+  seats: number[]
+  startSeat: number
+  endSeat: number
+  doorOrder: DoorCabinOrder
+}
 
 export type BusSeatRow =
   | {
@@ -17,6 +32,7 @@ export interface BusSeatLayout {
   totalSeats: number
   doorPosition: CabinSide
   driverPosition: CabinSide
+  cabin?: BusSeatCabin | null
   rows: BusSeatRow[]
   remainderCount: number
   standardRowCount: number
@@ -37,6 +53,7 @@ export interface CustomBusSeatLayout {
   version: 1
   door_position: CabinSide
   driver_position: CabinSide
+  cabin?: CabinConfig
   rows: CustomSeatRow[]
 }
 
@@ -213,6 +230,106 @@ export function validateCustomSeatLayout(raw: unknown): {
   let seatCount = 0
   let maxSeatNumber = 0
   const cleanRows: CustomSeatRow[] = []
+  let cleanCabin: CabinConfig | undefined
+
+  if (obj.cabin !== undefined && obj.cabin !== null) {
+    if (typeof obj.cabin !== 'object') {
+      return {
+        valid: false,
+        seatCount: 0,
+        maxSeatNumber: 0,
+        duplicateSeats: [],
+        error: 'Cabin configuration has an invalid format.',
+      }
+    }
+
+    const c = obj.cabin as Record<string, unknown>
+    const enabled = Boolean(c.enabled)
+    const doorRel = c.door_position_relative ?? 'door_below_cabin'
+    if (doorRel !== 'door_above_cabin' && doorRel !== 'door_below_cabin') {
+      return {
+        valid: false,
+        seatCount: 0,
+        maxSeatNumber: 0,
+        duplicateSeats: [],
+        error: 'Door position relative to cabin must be above or below.',
+      }
+    }
+
+    const startSeat = c.start_seat
+    const endSeat = c.end_seat
+
+    if (enabled) {
+      if (
+        typeof startSeat !== 'number' ||
+        !Number.isInteger(startSeat) ||
+        startSeat < 1 ||
+        startSeat > 99 ||
+        typeof endSeat !== 'number' ||
+        !Number.isInteger(endSeat) ||
+        endSeat < 1 ||
+        endSeat > 99
+      ) {
+        return {
+          valid: false,
+          seatCount: 0,
+          maxSeatNumber: 0,
+          duplicateSeats: [],
+          error: 'Cabin seat range must use positive integers (1–99).',
+        }
+      }
+      if (endSeat < startSeat) {
+        return {
+          valid: false,
+          seatCount: 0,
+          maxSeatNumber: 0,
+          duplicateSeats: [],
+          error: 'Cabin end seat number must be greater than or equal to start seat number.',
+        }
+      }
+      if (endSeat - startSeat + 1 > 10) {
+        return {
+          valid: false,
+          seatCount: 0,
+          maxSeatNumber: 0,
+          duplicateSeats: [],
+          error: 'Cabin range can include at most 10 seats.',
+        }
+      }
+
+      for (let s = startSeat; s <= endSeat; s++) {
+        if (seen.has(s)) {
+          duplicates.add(s)
+        } else {
+          seen.add(s)
+        }
+        seatCount++
+        if (s > maxSeatNumber) maxSeatNumber = s
+      }
+
+      cleanCabin = {
+        enabled: true,
+        start_seat: startSeat,
+        end_seat: endSeat,
+        door_position_relative: 'door_below_cabin',
+      }
+    } else {
+      const safeStart =
+        typeof startSeat === 'number' && Number.isInteger(startSeat) && startSeat >= 1 && startSeat <= 99
+          ? startSeat
+          : 1
+      const safeEnd =
+        typeof endSeat === 'number' && Number.isInteger(endSeat) && endSeat >= safeStart && endSeat <= 99
+          ? endSeat
+          : safeStart
+      cleanCabin = {
+        enabled: false,
+        start_seat: safeStart,
+        end_seat: safeEnd,
+        door_position_relative: 'door_below_cabin',
+      }
+    }
+  }
 
   for (let i = 0; i < obj.rows.length; i++) {
     const r = obj.rows[i] as Record<string, unknown>
@@ -306,8 +423,9 @@ export function validateCustomSeatLayout(raw: unknown): {
     duplicateSeats: [],
     layout: {
       version: 1,
-      door_position: doorPos,
-      driver_position: driverPos,
+      door_position: 'front_left',
+      driver_position: 'front_right',
+      ...(cleanCabin ? { cabin: cleanCabin } : {}),
       rows: cleanRows,
     },
   }
@@ -323,17 +441,43 @@ export function normalizeCustomSeatLayout(raw: unknown): CustomBusSeatLayout | n
 }
 
 /**
+ * Expands an enabled CabinConfig into its ordered integer seat numbers.
+ */
+export function getCabinSeatNumbers(cabin?: CabinConfig | null): number[] {
+  if (!cabin || !cabin.enabled) return []
+  const seats: number[] = []
+  for (let s = cabin.start_seat; s <= cabin.end_seat; s++) {
+    seats.push(s)
+  }
+  return seats
+}
+
+/**
  * Converts a validated CustomBusSeatLayout into a renderable BusSeatLayout.
+ * Driver position is always fixed at Front Right; Door + Cabin sit on Front Left.
  */
 export function customToBusSeatLayout(custom: CustomBusSeatLayout): BusSeatLayout {
   let totalSeats = 0
   let standardRowCount = 0
   let lastRowCount = 0
+  let cabin: BusSeatCabin | null = null
+
+  if (custom.cabin?.enabled) {
+    const seats = getCabinSeatNumbers(custom.cabin)
+    totalSeats += seats.length
+    cabin = {
+      seats,
+      startSeat: custom.cabin.start_seat,
+      endSeat: custom.cabin.end_seat,
+      doorOrder: 'door_below_cabin',
+    }
+  }
 
   const rows: BusSeatRow[] = custom.rows.map((row, idx) => {
     if (row.kind === 'last_row') {
-      lastRowCount += row.cells.filter((c) => c !== null).length
-      totalSeats += row.cells.filter((c) => c !== null).length
+      const filled = row.cells.filter((c) => c !== null).length
+      lastRowCount += filled
+      totalSeats += filled
       return {
         kind: 'last_row',
         rowIndex: idx + 1,
@@ -354,8 +498,9 @@ export function customToBusSeatLayout(custom: CustomBusSeatLayout): BusSeatLayou
 
   return {
     totalSeats,
-    doorPosition: custom.door_position,
-    driverPosition: custom.driver_position,
+    doorPosition: 'front_left',
+    driverPosition: 'front_right',
+    cabin,
     rows,
     remainderCount: 0,
     standardRowCount,
@@ -364,12 +509,30 @@ export function customToBusSeatLayout(custom: CustomBusSeatLayout): BusSeatLayou
 }
 
 /**
- * Re-numbers all occupied (non-null) seats sequentially 1..N from top-left to bottom-right.
+ * Re-numbers all occupied seats sequentially 1..N (Cabin first if enabled, then deck rows).
  */
 export function autoNumberCustomLayout(custom: CustomBusSeatLayout): CustomBusSeatLayout {
   let next = 1
+  let nextCabin: CabinConfig | undefined = custom.cabin
+  if (custom.cabin?.enabled) {
+    const rawCount = custom.cabin.end_seat - custom.cabin.start_seat + 1
+    const count = Math.max(1, Math.min(10, Number.isFinite(rawCount) ? rawCount : 1))
+    const start = next
+    const end = start + count - 1
+    next += count
+    nextCabin = {
+      ...custom.cabin,
+      start_seat: start,
+      end_seat: end,
+      door_position_relative: 'door_below_cabin',
+    }
+  }
+
   return {
     ...custom,
+    door_position: 'front_left',
+    driver_position: 'front_right',
+    ...(nextCabin ? { cabin: nextCabin } : {}),
     rows: custom.rows.map((row) => {
       if (row.kind === 'standard') {
         const mapped = row.cells.map((c) => (c !== null ? next++ : null)) as [
@@ -389,10 +552,134 @@ export function autoNumberCustomLayout(custom: CustomBusSeatLayout): CustomBusSe
 }
 
 /**
- * Extracts all seat numbers from a layout in visual order.
+ * Updates a single deck cell and auto-updates all subsequent occupied (non-null)
+ * cells in continuation (preserving blank gap cells).
+ */
+export function cascadeCustomLayoutFromCell(
+  custom: CustomBusSeatLayout,
+  targetRowIdx: number,
+  targetCellIdx: number,
+  value: number | null
+): CustomBusSeatLayout {
+  let next = value !== null ? value + 1 : null
+  const nextRows = custom.rows.map((row, rIdx): CustomSeatRow => {
+    if (rIdx < targetRowIdx) return row
+
+    if (row.kind === 'standard') {
+      const cells = [...row.cells] as [
+        number | null,
+        number | null,
+        number | null,
+        number | null,
+      ]
+      for (let cIdx = 0; cIdx < cells.length; cIdx++) {
+        if (rIdx === targetRowIdx && cIdx < targetCellIdx) continue
+        if (rIdx === targetRowIdx && cIdx === targetCellIdx) {
+          cells[cIdx] = value
+          continue
+        }
+        if (next !== null && cells[cIdx] !== null) {
+          cells[cIdx] = next++
+        }
+      }
+      return { kind: 'standard', cells }
+    }
+
+    const cells = [...row.cells]
+    for (let cIdx = 0; cIdx < cells.length; cIdx++) {
+      if (rIdx === targetRowIdx && cIdx < targetCellIdx) continue
+      if (rIdx === targetRowIdx && cIdx === targetCellIdx) {
+        cells[cIdx] = value
+        continue
+      }
+      if (next !== null && cells[cIdx] !== null) {
+        cells[cIdx] = next++
+      }
+    }
+    return { kind: 'last_row', cells }
+  })
+
+  return {
+    ...custom,
+    door_position: 'front_left',
+    driver_position: 'front_right',
+    ...(custom.cabin
+      ? {
+          cabin: {
+            ...custom.cabin,
+            door_position_relative: 'door_below_cabin',
+          },
+        }
+      : {}),
+    rows: nextRows,
+  }
+}
+
+/**
+ * Updates the cabin config and, when valid and enabled, auto-updates all occupied
+ * deck cells to continue sequentially from cabin.end_seat + 1.
+ */
+export function cascadeDeckFromCabin(
+  custom: CustomBusSeatLayout,
+  cabin: CabinConfig
+): CustomBusSeatLayout {
+  const fixedCabin: CabinConfig = {
+    ...cabin,
+    door_position_relative: 'door_below_cabin',
+  }
+
+  const validRange =
+    fixedCabin.enabled &&
+    Number.isInteger(fixedCabin.start_seat) &&
+    Number.isInteger(fixedCabin.end_seat) &&
+    fixedCabin.start_seat >= 1 &&
+    fixedCabin.end_seat >= fixedCabin.start_seat &&
+    fixedCabin.end_seat <= 99 &&
+    fixedCabin.end_seat - fixedCabin.start_seat + 1 <= 10
+
+  if (!validRange) {
+    return {
+      ...custom,
+      door_position: 'front_left',
+      driver_position: 'front_right',
+      cabin: fixedCabin,
+    }
+  }
+
+  let next = fixedCabin.end_seat + 1
+  const nextRows = custom.rows.map((row): CustomSeatRow => {
+    if (row.kind === 'standard') {
+      const cells = row.cells.map((c) => (c !== null ? next++ : null)) as [
+        number | null,
+        number | null,
+        number | null,
+        number | null,
+      ]
+      return { kind: 'standard', cells }
+    }
+    return {
+      kind: 'last_row',
+      cells: row.cells.map((c) => (c !== null ? next++ : null)),
+    }
+  })
+
+  return {
+    ...custom,
+    door_position: 'front_left',
+    driver_position: 'front_right',
+    cabin: fixedCabin,
+    rows: nextRows,
+  }
+}
+
+/**
+ * Extracts all seat numbers from a layout in visual order (cabin first, then deck rows).
  */
 export function getAllSeatNumbersFromLayout(layout: BusSeatLayout): number[] {
   const result: number[] = []
+  if (layout.cabin) {
+    result.push(...layout.cabin.seats)
+  }
   for (const row of layout.rows) {
     if (row.kind === 'last_row') {
       for (const s of row.seats) {

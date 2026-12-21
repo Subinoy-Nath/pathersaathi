@@ -24,6 +24,7 @@ import Link from 'next/link'
 import { resolveStaticImage } from '@/lib/staticAssets'
 import SeatLayoutEditor from '@/components/operator/SeatLayoutEditor'
 import EditVehicleModal from '@/components/operator/EditVehicleModal'
+import VehiclePhotoUploadField from '@/components/operator/VehiclePhotoUploadField'
 
 export type DriverUser = {
   id: string
@@ -173,6 +174,8 @@ export default function FleetClient({
 
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<{ success?: boolean; error?: string } | null>(null)
+  const [addBusPhotoFile, setAddBusPhotoFile] = useState<File | null>(null)
+  const [addBusPhotoError, setAddBusPhotoError] = useState<string | null>(null)
 
   // Single schedule form — per-station times
   type StationTime = { name: string; stop_order: number; time: string }
@@ -181,13 +184,24 @@ export default function FleetClient({
 
   // Handlers
   const handleVehicleSubmit = async (formData: FormData) => {
+    if (addBusPhotoError) {
+      setResult({ error: addBusPhotoError })
+      return
+    }
     setLoading(true)
     setResult(null)
+    if (addBusPhotoFile) {
+      formData.set('photo', addBusPhotoFile)
+    } else {
+      formData.delete('photo')
+    }
     try {
       const res = await upsertVehicle(formData)
       setResult(res)
       if (res.success) {
         setShowVehicleForm(false)
+        setAddBusPhotoFile(null)
+        setAddBusPhotoError(null)
         router.refresh()
       }
     } catch {
@@ -1360,6 +1374,10 @@ export default function FleetClient({
               type="button"
               onClick={() => {
                 setShowVehicleForm(!showVehicleForm)
+                if (showVehicleForm) {
+                  setAddBusPhotoFile(null)
+                  setAddBusPhotoError(null)
+                }
                 if (showAddDriverForm) setShowAddDriverForm(false)
               }}
               className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-semibold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1"
@@ -1444,18 +1462,21 @@ export default function FleetClient({
                   className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all text-[#191c1d]"
                   placeholder="AS10D5047-11" />
               </div>
-              <div>
+              <div className="md:col-span-2">
                 <label className="block text-sm font-semibold text-[#3f4945] mb-2">Features</label>
                 <input name="features"
                   className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all text-[#191c1d]"
                   placeholder="AC • Luxury • Charging" />
               </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#3f4945] mb-2">Image URL</label>
-                <input name="image_url"
-                  className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all text-[#191c1d]"
-                  placeholder="/images/bus1.jpg" />
-                <p className="text-xs text-[#707975] mt-1">Provide a relative path like /images/bus1.jpg</p>
+              <div className="md:col-span-2">
+                <VehiclePhotoUploadField
+                  altText="New bus preview"
+                  disabled={loading}
+                  onFileChange={(file, error) => {
+                    setAddBusPhotoFile(file)
+                    setAddBusPhotoError(error)
+                  }}
+                />
               </div>
             </div>
             <input type="hidden" name="is_active" value="true" />

@@ -947,6 +947,10 @@ export type Database = {
         Args: { p_schedule_id: string }
         Returns: number[]
       }
+      get_reserved_whole_vehicles: {
+        Args: { p_travel_date: string }
+        Returns: string[]
+      }
       book_whole_vehicle_atomic: {
         Args: {
           p_booking_reference: string

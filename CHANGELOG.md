@@ -42,6 +42,9 @@
 - `frontend/src/hooks/useDriverLocation.ts`
 - `frontend/src/hooks/useScreenWakeLock.ts`
 - `frontend/public/manifest.json` (new)
+- `frontend/src/components/common/AdBanner.tsx` (new)
+- `frontend/src/app/ads.txt/route.ts` (new)
+- `frontend/src/app/privacy/page.tsx`
 - `frontend/src/app/layout.tsx`
 
 ## Overview
@@ -124,12 +127,21 @@ Simplified the passenger live tracking map to display only the live bus pointer 
   - Added `location_id` and `location:locations ( id, name )` to `route_stops` in `fetchTodaySchedulesFresh` (bumped cache key to `public-today-schedules-v3`).
   - Added **Pickup** (`"Search pickup"`) and **Destination** (`"Search destination"`) `SearchableLocationSelect` filters in the **Track Bus Live** panel with directional stop matching (`pickupOrder < destOrder`), single-stop matching, live match count, **Clear filter**, and an empty-state view with **Show All Runs**.
 
-## 11. Verification
+## 11. Minimal Auto-Hiding Google AdSense Integration
+- **Ad Banner & Conditional Script** (`AdBanner.tsx`, `layout.tsx`, `HomeClient.tsx`, `globals.css`):
+  - Placed a minimal horizontal advertisement strip directly below the hero section.
+  - Validates `NEXT_PUBLIC_ADSENSE_CLIENT_ID` (`ca-pub-...`) and `NEXT_PUBLIC_ADSENSE_HOME_SLOT_ID` (numeric); loads `adsbygoogle.js` only when configured.
+  - Keeps the section completely hidden (`0px` height while checking, unmounted on `'unfilled'`, blocked script, or `5s` timeout) plus AdSense's standard CSS collapse rule.
+- **Dynamic `/ads.txt` & Privacy Disclosure** (`ads.txt/route.ts`, `privacy/page.tsx`):
+  - Serves `google.com, pub-<id>, DIRECT, f08c47fec0942fa0` automatically when `NEXT_PUBLIC_ADSENSE_CLIENT_ID` is set (`404` otherwise).
+  - Updated Privacy Policy (v2.1, December 21, 2026) with Google AdSense third-party cookie disclosure and opt-out links.
+
+## 12. Verification
 - **Database migrations**: `20261221000001_vehicle_custom_seat_layout.sql`, `20261221000002_vehicle_images_bucket.sql`, and `20261221000003_whole_vehicle_availability.sql` applied cleanly to remote Supabase.
 - **Live RPC check**: `get_reserved_whole_vehicles('2026-10-02')` returned `HTTP 200 reserved count: 1` (excluding rejected booking); `get_reserved_whole_vehicles('2026-12-21')` returned `HTTP 200 count= 0`.
 - **Unit tests**: `busSeatLayout.test.ts` **19/19 passed** (29/29 across `busSeatLayout.test.ts`, `inputValidation.test.ts`, `errorMessages.test.ts`).
 - **ESLint**: 0 errors, 0 warnings across touched files.
-- **Production build (`next build`)**: Succeeded cleanly with exit code `0`.
+- **Production build (`next build`)**: Succeeded cleanly with exit code `0` (including `/ads.txt` with `frontend/.env.local` loaded).
 
 ---
 

@@ -37,7 +37,7 @@ export default function PrivacyPolicyPage() {
             গোপনীয়তা নীতি — যাত্রী, চালক এবং ফ্লিট অপারেটরদের তথ্যের সুরক্ষা
           </p>
           <p className="text-xs sm:text-sm text-[#707975] mt-3">
-            Last Updated & Effective Date: September 16, 2026 • Version 2.0 (Barak Valley Regional Corridor)
+            Last Updated & Effective Date: December 21, 2026 • Version 2.1 (Barak Valley Regional Corridor)
           </p>
         </div>
       </header>
@@ -201,8 +201,37 @@ export default function PrivacyPolicyPage() {
                 <li><strong>Vercel Inc.:</strong> Application compute, edge network hosting, and Core Web Vitals telemetry.</li>
                 <li><strong>Transactional SMS Gateways (Fast2SMS / Twilio):</strong> TRAI DLT-registered telecommunication gateways delivering OTP and ticket notifications.</li>
               </ul>
+              <div className="p-4 bg-[#f8fafb] border border-[#e1e3e4] rounded-xl space-y-2 text-xs sm:text-sm text-[#3f4945]">
+                <p className="font-bold text-[#00342b]">
+                  Advertising &amp; Third-Party Cookies (Google AdSense)
+                </p>
+                <p className="leading-relaxed">
+                  When enabled, Pather Saathi may display minimal advertisements served by <strong>Google AdSense</strong>. Third-party vendors, including Google, use cookies to serve ads based on a user&apos;s prior visits to this website or other websites. Google&apos;s use of advertising cookies enables it and its partners to serve ads to users based on their visit to this site and/or other sites on the Internet.
+                </p>
+                <p className="leading-relaxed">
+                  You may opt out of personalized advertising at any time by visiting{' '}
+                  <a
+                    href="https://adssettings.google.com/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#006493] font-semibold underline"
+                  >
+                    Google Ads Settings
+                  </a>{' '}
+                  or learn more at{' '}
+                  <a
+                    href="https://policies.google.com/technologies/ads"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#006493] font-semibold underline"
+                  >
+                    Google Advertising Policies
+                  </a>
+                  .
+                </p>
+              </div>
               <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs sm:text-sm text-emerald-950 font-medium">
-                <strong>Strict Prohibition on Selling Data:</strong> Pather Saathi does not, under any circumstance, sell, rent, monetize, or disclose user data to advertisers, credit bureaus, or commercial third parties.
+                <strong>Strict Prohibition on Selling Data:</strong> Pather Saathi does not, under any circumstance, sell, rent, monetize, or disclose your personal or travel booking records to advertisers, credit bureaus, or commercial third parties.
               </div>
             </section>
 

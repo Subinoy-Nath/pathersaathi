@@ -14,6 +14,7 @@ import { resolveStaticImage } from "@/lib/staticAssets";
 import { sortSchedulesByRealtime } from "@/lib/scheduleSorting";
 import SeatSelectionModal, { SeatModalSchedule } from "@/components/booking/SeatSelectionModal";
 import SearchableLocationSelect from "@/components/common/SearchableLocationSelect";
+import AdBanner from "@/components/common/AdBanner";
 import { formatSeatNumbers } from "@/lib/busSeatLayout";
 
 type Location = Database['public']['Tables']['locations']['Row'];
@@ -1095,6 +1096,9 @@ export default function HomeClient({
           </div>
         </div>
       </section>
+
+      {/* Minimal Advertisement Strip (auto-hidden when empty/unfilled/unconfigured) */}
+      <AdBanner />
 
       {/* Book Whole Bus Section */}
       <section ref={busesRef} className="py-20 px-5 lg:px-10 max-w-7xl mx-auto">

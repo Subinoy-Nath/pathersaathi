@@ -4,6 +4,11 @@ import "./globals.css";
 import PlatformShell from "@/components/PlatformShell";
 import Footer from "@/components/common/Footer";
 import { Analytics } from "@vercel/analytics/next";
+import Script from "next/script";
+
+const ADSENSE_CLIENT_PATTERN = /^ca-pub-\d{10,20}$/;
+const adsenseClientId = (process.env.NEXT_PUBLIC_ADSENSE_CLIENT_ID || "").trim();
+const hasValidAdsenseClient = ADSENSE_CLIENT_PATTERN.test(adsenseClientId);
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 const geistSans = { variable: "--font-geist-sans" };
@@ -97,6 +102,15 @@ export default function RootLayout({
           {children}
         </PlatformShell>
         <Footer />
+        {hasValidAdsenseClient && (
+          <Script
+            id="google-adsense-script"
+            async
+            strategy="afterInteractive"
+            src={`https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${adsenseClientId}`}
+            crossOrigin="anonymous"
+          />
+        )}
         <Analytics />
         <Toaster 
           position="bottom-right" 

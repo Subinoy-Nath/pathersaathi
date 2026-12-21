@@ -24,7 +24,39 @@ export interface UseDriverLocationOptions {
   vehicleId: string
   driverId: string
   minDistanceMeters?: number // default: 15m
-  maxAccuracyThreshold?: number // default: 250m
+  maxAccuracyThreshold?: number // default: 1000m
+}
+
+const ACTIVE_TRACKING_STORAGE_KEY = 'ps_active_driver_tracking_v1'
+const HEARTBEAT_INTERVAL_MS = 15000
+
+interface PersistedTrackingState {
+  scheduleId: string
+  vehicleId: string
+  driverId: string
+  startedAt: number
+}
+
+export function getPersistedDriverTracking(): PersistedTrackingState | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_TRACKING_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as PersistedTrackingState
+    if (!parsed?.scheduleId || !parsed?.vehicleId || !parsed?.driverId) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function clearPersistedDriverTracking(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(ACTIVE_TRACKING_STORAGE_KEY)
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
 }
 
 // Calculate Haversine distance in meters between two lat/lng points
@@ -70,8 +102,11 @@ export function useDriverLocation({
   })
 
   const lastCoordsRef = useRef<{ lat: number; lng: number } | null>(null)
+  const lastPayloadRef = useRef<BufferedLocation | null>(null)
   const lastTransmitTimeRef = useRef<number>(0)
   const watchIdRef = useRef<number | null>(null)
+  const heartbeatIdRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const isTrackingRef = useRef<boolean>(false)
   const wasOfflineRef = useRef<boolean>(false)
   const idsRef = useRef({ scheduleId, vehicleId, driverId })
   const supabase = useMemo(() => createClient(), [])
@@ -80,6 +115,17 @@ export function useDriverLocation({
     idsRef.current = { scheduleId, vehicleId, driverId }
   }, [scheduleId, vehicleId, driverId])
 
+  const flushOfflineBuffer = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return
+    const replayed = await offlineBuffer.replayAll(supabase)
+    const count = await offlineBuffer.count()
+    setState((prev) => ({
+      ...prev,
+      bufferedCount: count,
+      ...(replayed > 0 ? { lastSyncedAt: new Date(), isOnline: true } : {}),
+    }))
+  }, [supabase])
+
   // Transmit location point to Supabase or buffer offline
   const transmitLocation = useCallback(
     async (payload: BufferedLocation) => {
@@ -87,6 +133,7 @@ export function useDriverLocation({
         return
       }
 
+      lastPayloadRef.current = payload
       const isCurrentlyOnline = typeof navigator !== 'undefined' ? navigator.onLine : true
 
       if (!isCurrentlyOnline) {
@@ -248,16 +295,40 @@ export function useDriverLocation({
     )
   }, [processPosition, handleError])
 
-  // Start watching GPS position (idempotent)
+  const attachWatch = useCallback(() => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return
+    if (watchIdRef.current !== null) return
+
+    watchIdRef.current = navigator.geolocation.watchPosition(handlePosition, handleError, {
+      enableHighAccuracy: true,
+      maximumAge: 2000,
+      timeout: 15000,
+    })
+  }, [handlePosition, handleError])
+
+  // Start watching GPS position (idempotent) + background heartbeat loop
   const startTracking = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setState((prev) => ({ ...prev, error: 'Geolocation is not supported on this device.' }))
       return
     }
 
-    if (watchIdRef.current !== null) {
-      return
+    const { scheduleId: sid, vehicleId: vid, driverId: did } = idsRef.current
+    if (sid && vid && did && typeof window !== 'undefined') {
+      try {
+        const persisted: PersistedTrackingState = {
+          scheduleId: sid,
+          vehicleId: vid,
+          driverId: did,
+          startedAt: Date.now(),
+        }
+        window.localStorage.setItem(ACTIVE_TRACKING_STORAGE_KEY, JSON.stringify(persisted))
+      } catch {
+        // Ignore storage errors
+      }
     }
+
+    isTrackingRef.current = true
 
     // Immediate fix so passengers see the bus right away
     navigator.geolocation.getCurrentPosition(
@@ -270,25 +341,50 @@ export function useDriverLocation({
       }
     )
 
-    watchIdRef.current = navigator.geolocation.watchPosition(handlePosition, handleError, {
-      enableHighAccuracy: true,
-      maximumAge: 2000,
-      timeout: 15000,
-    })
+    attachWatch()
+
+    // Independent heartbeat poll helps recover when mobile browsers throttle watchPosition
+    if (heartbeatIdRef.current === null) {
+      heartbeatIdRef.current = setInterval(() => {
+        if (!isTrackingRef.current) return
+        if (typeof navigator === 'undefined' || !navigator.geolocation) return
+        if (Date.now() - lastTransmitTimeRef.current >= HEARTBEAT_INTERVAL_MS) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => processPosition(pos, true),
+            () => {
+              // Silent retry on next heartbeat tick
+            },
+            {
+              enableHighAccuracy: true,
+              maximumAge: 5000,
+              timeout: 12000,
+            }
+          )
+        }
+      }, HEARTBEAT_INTERVAL_MS)
+    }
 
     setState((prev) => ({ ...prev, isTracking: true, error: null }))
-  }, [handlePosition, handleError, processPosition])
+  }, [attachWatch, handleError, processPosition])
 
-  // Stop watching GPS position
-  const stopTracking = useCallback(() => {
+  // Stop watching GPS position (clears persisted tracking session unless keepPersisted = true)
+  const stopTracking = useCallback((clearPersisted = true) => {
+    isTrackingRef.current = false
     if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchIdRef.current)
       watchIdRef.current = null
     }
+    if (heartbeatIdRef.current !== null) {
+      clearInterval(heartbeatIdRef.current)
+      heartbeatIdRef.current = null
+    }
+    if (clearPersisted) {
+      clearPersistedDriverTracking()
+    }
     setState((prev) => ({ ...prev, isTracking: false }))
   }, [])
 
-  // Manage online/offline network listeners and initial buffered count
+  // Manage online/offline listeners, foreground resume, pagehide buffering, and cleanup
   useEffect(() => {
     offlineBuffer.count().then((count) => {
       setState((prev) => ({ ...prev, bufferedCount: count }))
@@ -300,9 +396,7 @@ export function useDriverLocation({
         playGpsReconnectCue()
         wasOfflineRef.current = false
       }
-      await offlineBuffer.replayAll(supabase)
-      const count = await offlineBuffer.count()
-      setState((prev) => ({ ...prev, bufferedCount: count }))
+      await flushOfflineBuffer()
     }
 
     const handleOffline = () => {
@@ -311,19 +405,53 @@ export function useDriverLocation({
       setState((prev) => ({ ...prev, isOnline: false }))
     }
 
+    // Re-attach GPS watch, push fresh location, and flush offline points when returning to tab
+    const handleVisibilityResume = () => {
+      if (document.visibilityState === 'visible' && isTrackingRef.current) {
+        attachWatch()
+        sendCurrentLocationNow()
+        void flushOfflineBuffer()
+      }
+    }
+
+    const handlePageShow = () => {
+      if (isTrackingRef.current) {
+        attachWatch()
+        sendCurrentLocationNow()
+        void flushOfflineBuffer()
+      }
+    }
+
+    // Buffer the latest coordinate if mobile OS suspends or discards the tab
+    const handlePageHide = () => {
+      if (isTrackingRef.current && lastPayloadRef.current) {
+        void offlineBuffer.push({
+          ...lastPayloadRef.current,
+          recorded_at: new Date().toISOString(),
+        })
+      }
+    }
+
     if (typeof window !== 'undefined') {
       window.addEventListener('online', handleOnline)
       window.addEventListener('offline', handleOffline)
+      document.addEventListener('visibilitychange', handleVisibilityResume)
+      window.addEventListener('pageshow', handlePageShow)
+      window.addEventListener('pagehide', handlePageHide)
     }
 
     return () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleOnline)
         window.removeEventListener('offline', handleOffline)
+        document.removeEventListener('visibilitychange', handleVisibilityResume)
+        window.removeEventListener('pageshow', handlePageShow)
+        window.removeEventListener('pagehide', handlePageHide)
       }
-      stopTracking()
+      // Preserve persisted session across route transitions (e.g., cockpit -> trip HUD)
+      stopTracking(false)
     }
-  }, [supabase, stopTracking])
+  }, [attachWatch, flushOfflineBuffer, sendCurrentLocationNow, stopTracking])
 
   return {
     ...state,

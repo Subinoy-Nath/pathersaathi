@@ -1,8 +1,7 @@
 'use client'
 
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
-import { fetchRoadRoute } from '@/utils/fetchRoadRoute'
 // leaflet.css moved to globals.css to fix Next.js global CSS console error
 
 export interface MapPoint {
@@ -15,9 +14,6 @@ export interface LeafletMapInnerProps {
   scheduleId: string
   vehicleRegistration?: string
   vehicleName?: string
-  routeOrigin?: MapPoint
-  routeDestination?: MapPoint
-  passengerPickup?: MapPoint
   currentLocation?: {
     latitude: number
     longitude: number
@@ -25,8 +21,13 @@ export interface LeafletMapInnerProps {
     speed?: number | null
     recorded_at?: string
   } | null
-  historyCoordinates?: Array<[number, number]>
   isLive?: boolean
+}
+
+interface CustomerCoords {
+  latitude: number
+  longitude: number
+  accuracy?: number | null
 }
 
 // Default Barak Valley center (Silchar area)
@@ -35,76 +36,78 @@ const DEFAULT_CENTER: [number, number] = [24.8333, 92.7789]
 export default function LeafletMapInner({
   vehicleRegistration = 'Bus',
   vehicleName = 'Transit Coach',
-  routeOrigin,
-  routeDestination,
-  passengerPickup,
   currentLocation,
-  historyCoordinates = [],
-  isLive = true
+  isLive = true,
 }: LeafletMapInnerProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapInstanceRef = useRef<L.Map | null>(null)
   const busMarkerRef = useRef<L.Marker | null>(null)
-  const originMarkerRef = useRef<L.Marker | null>(null)
-  const destMarkerRef = useRef<L.Marker | null>(null)
-  const pickupMarkerRef = useRef<L.Marker | null>(null)
-  const historyPolylineRef = useRef<L.Polyline | null>(null)
-  const plannedPolylineRef = useRef<L.Polyline | null>(null)
+  const customerMarkerRef = useRef<L.Marker | null>(null)
+  const hasFittedBothRef = useRef<boolean>(false)
 
-  // Initialize Map
+  const [customerLocation, setCustomerLocation] = useState<CustomerCoords | null>(null)
+  const [customerLocStatus, setCustomerLocStatus] = useState<
+    'locating' | 'active' | 'denied' | 'unavailable'
+  >('locating')
+
+  // Initialize Map (Street + Satellite Hybrid toggle)
   useEffect(() => {
     if (!mapContainerRef.current || mapInstanceRef.current) return
 
     const initialCenter: [number, number] = currentLocation
       ? [currentLocation.latitude, currentLocation.longitude]
-      : routeOrigin
-      ? [routeOrigin.lat, routeOrigin.lng]
       : DEFAULT_CENTER
 
     const map = L.map(mapContainerRef.current, {
       center: initialCenter,
       zoom: 12,
       zoomControl: true,
-      attributionControl: true
+      attributionControl: true,
     })
 
     // 1. Street View (OpenStreetMap)
     const streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors'
+      attribution: '&copy; OpenStreetMap contributors',
     })
     streetLayer.on('tileerror', () => {}) // Graceful fallback
 
     // 2. Satellite Hybrid View (Esri World Imagery + Labels + Roads)
-    const satelliteBase = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 19,
-      attribution: 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community'
-    })
-    const satelliteLabels = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 19,
-      pane: 'overlayPane' // Ensures labels stay on top
-    })
-    const satelliteRoads = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 19,
-      pane: 'overlayPane' // Ensures roads stay on top
-    })
-    
-    // Group them so they toggle together as one option
+    const satelliteBase = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      {
+        maxZoom: 19,
+        attribution:
+          'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community',
+      }
+    )
+    const satelliteLabels = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+      {
+        maxZoom: 19,
+        pane: 'overlayPane',
+      }
+    )
+    const satelliteRoads = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+      {
+        maxZoom: 19,
+        pane: 'overlayPane',
+      }
+    )
+
     const satelliteHybrid = L.layerGroup([satelliteBase, satelliteRoads, satelliteLabels])
 
-    // Add Street View as default
     streetLayer.addTo(map)
 
-    // Add a layer control toggle to the map
     const baseMaps = {
       '🗺️ Street View': streetLayer,
-      '🛰️ Satellite View': satelliteHybrid
+      '🛰️ Satellite View': satelliteHybrid,
     }
     L.control.layers(baseMaps, undefined, { position: 'topleft' }).addTo(map)
 
     mapInstanceRef.current = map
 
-    // Force Leaflet to re-measure container after Next.js dynamic import paint
     requestAnimationFrame(() => {
       map.invalidateSize({ animate: false })
     })
@@ -113,134 +116,122 @@ export default function LeafletMapInner({
       map.remove()
       mapInstanceRef.current = null
       busMarkerRef.current = null
-      originMarkerRef.current = null
-      destMarkerRef.current = null
-      pickupMarkerRef.current = null
-      historyPolylineRef.current = null
-      plannedPolylineRef.current = null
+      customerMarkerRef.current = null
+      hasFittedBothRef.current = false
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Update Origin & Destination Markers and Planned Route Polyline (road-following via OSRM)
+  // Track Customer's Live Location via Browser Geolocation
   useEffect(() => {
-    const map = mapInstanceRef.current
-    if (!map) return
-
-    let cancelled = false
-
-    // Origin Marker (Teal Pin)
-    if (routeOrigin && routeOrigin.lat && routeOrigin.lng) {
-      const originIcon = L.divIcon({
-        className: 'origin-marker-container',
-        html: `
-          <div style="background:#004D40; color:#fff; border-radius:50%; width:32px; height:32px; display:flex; align-items:center; justify-content:center; font-weight:bold; font-size:12px; border:2px solid #fff; box-shadow:0 4px 10px rgba(0,0,0,0.3);">
-            O
-          </div>
-        `,
-        iconSize: [32, 32],
-        iconAnchor: [16, 16]
-      })
-
-      if (!originMarkerRef.current) {
-        originMarkerRef.current = L.marker([routeOrigin.lat, routeOrigin.lng], { icon: originIcon })
-          .addTo(map)
-          .bindPopup(`<b>Origin / প্রারম্ভিক স্থান:</b><br>${routeOrigin.name}`)
-      } else {
-        originMarkerRef.current.setLatLng([routeOrigin.lat, routeOrigin.lng])
-      }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      const timer = setTimeout(() => setCustomerLocStatus('unavailable'), 0)
+      return () => clearTimeout(timer)
     }
 
-    // Destination Marker (Crimson Pin)
-    if (routeDestination && routeDestination.lat && routeDestination.lng) {
-      const destIcon = L.divIcon({
-        className: 'dest-marker-container',
-        html: `
-          <div style="background:#d32f2f; color:#fff; border-radius:50%; width:32px; height:32px; display:flex; align-items:center; justify-content:center; font-weight:bold; font-size:12px; border:2px solid #fff; box-shadow:0 4px 10px rgba(0,0,0,0.3);">
-            D
-          </div>
-        `,
-        iconSize: [32, 32],
-        iconAnchor: [16, 16]
-      })
-
-      if (!destMarkerRef.current) {
-        destMarkerRef.current = L.marker([routeDestination.lat, routeDestination.lng], { icon: destIcon })
-          .addTo(map)
-          .bindPopup(`<b>Destination / গন্তব্য:</b><br>${routeDestination.name}`)
-      } else {
-        destMarkerRef.current.setLatLng([routeDestination.lat, routeDestination.lng])
-      }
-    }
-
-    // Passenger Pickup Marker (Amber Pin)
-    if (passengerPickup && passengerPickup.lat && passengerPickup.lng) {
-      const pickupIcon = L.divIcon({
-        className: 'pickup-marker-container',
-        html: `
-          <div style="background:#f59e0b; color:#111; border-radius:50%; width:28px; height:28px; display:flex; align-items:center; justify-content:center; font-weight:bold; font-size:11px; border:2px solid #fff; box-shadow:0 4px 10px rgba(0,0,0,0.3);">
-            📍
-          </div>
-        `,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14]
-      })
-
-      if (!pickupMarkerRef.current) {
-        pickupMarkerRef.current = L.marker([passengerPickup.lat, passengerPickup.lng], { icon: pickupIcon })
-          .addTo(map)
-          .bindPopup(`<b>Your Boarding Point / আপনার বোর্ডিং:</b><br>${passengerPickup.name}`)
-      } else {
-        pickupMarkerRef.current.setLatLng([passengerPickup.lat, passengerPickup.lng])
-      }
-    }
-
-    // Planned Route connecting Origin -> Destination via OSRM road network
-    if (routeOrigin && routeDestination && routeOrigin.lat && routeDestination.lat) {
-      // Draw a temporary straight dashed line immediately so the map shows something
-      // while the road route is being fetched in the background
-      const fallbackPoints: [number, number][] = [
-        [routeOrigin.lat, routeOrigin.lng],
-        [routeDestination.lat, routeDestination.lng]
-      ]
-      if (!plannedPolylineRef.current) {
-        plannedPolylineRef.current = L.polyline(fallbackPoints, {
-          color: '#0078FF', // Vibrant blue
-          weight: 5,
-          dashArray: '6, 8',
-          opacity: 0.6
-        }).addTo(map)
-      } else {
-        plannedPolylineRef.current.setLatLngs(fallbackPoints)
-      }
-
-      // Fetch the road-following route from OSRM and replace the straight line
-      fetchRoadRoute(
-        { lat: routeOrigin.lat, lng: routeOrigin.lng },
-        { lat: routeDestination.lat, lng: routeDestination.lng }
-      ).then((roadCoords) => {
-        if (cancelled || !mapInstanceRef.current) return
-        if (roadCoords.length > 2) {
-          // More than 2 points means OSRM returned a real road path (not fallback)
-          if (plannedPolylineRef.current) {
-            plannedPolylineRef.current.setLatLngs(roadCoords)
-            // Switch from dashed to a solid road-style line
-            plannedPolylineRef.current.setStyle({
-              dashArray: undefined,
-              opacity: 0.85,
-              weight: 5,
-              color: '#0078FF'
-            })
-          }
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setCustomerLocation({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+        })
+        setCustomerLocStatus('active')
+      },
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          setCustomerLocStatus('denied')
+        } else {
+          setCustomerLocStatus('unavailable')
         }
-      })
-    }
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 5000,
+        timeout: 15000,
+      }
+    )
 
     return () => {
-      cancelled = true
+      navigator.geolocation.clearWatch(watchId)
     }
-  }, [routeOrigin, routeDestination, passengerPickup])
+  }, [])
 
-  // Update Live Bus Vehicle Marker & Traveled Route Polyline
+  // Update Customer Location Marker (Blue pulsing pin)
+  useEffect(() => {
+    const map = mapInstanceRef.current
+    if (!map || !customerLocation) return
+
+    const { latitude, longitude, accuracy } = customerLocation
+    const accuracyText =
+      accuracy !== null && accuracy !== undefined ? `±${Math.round(accuracy)}m` : ''
+
+    const customerIcon = L.divIcon({
+      className: 'customer-live-marker',
+      html: `
+        <div style="position:relative; width:28px; height:28px; display:flex; align-items:center; justify-content:center;">
+          <div class="customer-pulse-ring"></div>
+          <div style="
+            width: 24px;
+            height: 24px;
+            background: #0078FF;
+            border: 3px solid #ffffff;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 3px 10px rgba(0, 120, 255, 0.55);
+          ">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="#ffffff" aria-label="Your location">
+              <circle cx="12" cy="8" r="4"/>
+              <path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/>
+            </svg>
+          </div>
+        </div>
+      `,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+    })
+
+    const popupContent = `
+      <div style="font-family: sans-serif; min-width: 130px;">
+        <b style="color: #0056b3;">Your Location / আপনার অবস্থান</b>
+        ${accuracyText ? `<br/><span style="font-size: 11px; color: #555;">Accuracy: ${accuracyText}</span>` : ''}
+      </div>
+    `
+
+    if (!customerMarkerRef.current) {
+      customerMarkerRef.current = L.marker([latitude, longitude], {
+        icon: customerIcon,
+        zIndexOffset: 900,
+      })
+        .addTo(map)
+        .bindPopup(popupContent)
+
+      if (!currentLocation) {
+        map.setView([latitude, longitude], 14, { animate: true })
+      }
+    } else {
+      customerMarkerRef.current.setLatLng([latitude, longitude])
+      customerMarkerRef.current.setIcon(customerIcon)
+      customerMarkerRef.current.setPopupContent(popupContent)
+    }
+
+    if (
+      !hasFittedBothRef.current &&
+      currentLocation &&
+      currentLocation.latitude &&
+      currentLocation.longitude
+    ) {
+      const bounds = L.latLngBounds([
+        [latitude, longitude],
+        [currentLocation.latitude, currentLocation.longitude],
+      ])
+      map.fitBounds(bounds, { padding: [60, 60], maxZoom: 16 })
+      hasFittedBothRef.current = true
+    }
+  }, [customerLocation, currentLocation])
+
+  // Update Live Bus Vehicle Marker (No route line highlighting)
   useEffect(() => {
     const map = mapInstanceRef.current
     if (!map) return
@@ -253,7 +244,6 @@ export default function LeafletMapInner({
     const rot = heading && !isNaN(heading) ? Math.round(heading) : 0
     const spd = speed !== null && speed !== undefined ? Math.round(speed) : 0
 
-    // Custom Live Vehicle DivIcon with animated pulse ring & rotation
     const busHtml = `
       <div style="position:relative; width:36px; height:36px; display:flex; align-items:center; justify-content:center;">
         ${isLive ? '<div class="bus-pulse-ring"></div>' : ''}
@@ -287,7 +277,7 @@ export default function LeafletMapInner({
       className: 'bus-live-marker',
       html: busHtml,
       iconSize: [36, 36],
-      iconAnchor: [18, 18]
+      iconAnchor: [18, 18],
     })
 
     const popupContent = `
@@ -301,12 +291,23 @@ export default function LeafletMapInner({
     `
 
     if (!busMarkerRef.current) {
-      busMarkerRef.current = L.marker([latitude, longitude], { icon: busIcon, zIndexOffset: 1000 })
+      busMarkerRef.current = L.marker([latitude, longitude], {
+        icon: busIcon,
+        zIndexOffset: 1000,
+      })
         .addTo(map)
         .bindPopup(popupContent)
-      
-      // Pan to bus on initial location discovery
-      map.setView([latitude, longitude], 14, { animate: true })
+
+      if (customerLocation && !hasFittedBothRef.current) {
+        const bounds = L.latLngBounds([
+          [latitude, longitude],
+          [customerLocation.latitude, customerLocation.longitude],
+        ])
+        map.fitBounds(bounds, { padding: [60, 60], maxZoom: 16 })
+        hasFittedBothRef.current = true
+      } else {
+        map.setView([latitude, longitude], 14, { animate: true })
+      }
     } else {
       busMarkerRef.current.setLatLng([latitude, longitude])
       busMarkerRef.current.setIcon(busIcon)
@@ -315,23 +316,10 @@ export default function LeafletMapInner({
         map.panTo([latitude, longitude], { animate: true })
       }
     }
+  }, [currentLocation, customerLocation, isLive, vehicleName, vehicleRegistration])
 
-    // Traveled History Polyline
-    if (historyCoordinates.length > 1) {
-      if (!historyPolylineRef.current) {
-        historyPolylineRef.current = L.polyline(historyCoordinates, {
-          color: '#00affe',
-          weight: 5,
-          opacity: 0.85
-        }).addTo(map)
-      } else {
-        historyPolylineRef.current.setLatLngs(historyCoordinates)
-      }
-    }
-  }, [currentLocation, historyCoordinates, isLive, vehicleName, vehicleRegistration])
-
-  // Recenter Map Helper
-  const handleRecenter = () => {
+  // Recenter to Bus
+  const handleRecenterBus = () => {
     const map = mapInstanceRef.current
     if (!map) return
 
@@ -340,13 +328,16 @@ export default function LeafletMapInner({
       return
     }
 
-    // Fallback: Fit all known markers
-    const bounds = L.latLngBounds([])
-    if (routeOrigin && routeOrigin.lat) bounds.extend([routeOrigin.lat, routeOrigin.lng])
-    if (routeDestination && routeDestination.lat) bounds.extend([routeDestination.lat, routeDestination.lng])
-    if (bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [40, 40] })
+    if (customerLocation) {
+      map.setView([customerLocation.latitude, customerLocation.longitude], 15, { animate: true })
     }
+  }
+
+  // Recenter to Customer
+  const handleRecenterCustomer = () => {
+    const map = mapInstanceRef.current
+    if (!map || !customerLocation) return
+    map.setView([customerLocation.latitude, customerLocation.longitude], 15, { animate: true })
   }
 
   return (
@@ -361,22 +352,44 @@ export default function LeafletMapInner({
       />
 
       {/* Map Overlay Controls */}
-      <div className="absolute top-4 right-4 z-[500] flex flex-col gap-2">
+      <div className="absolute top-4 right-4 z-[500] flex flex-col gap-2 items-end">
         <button
           type="button"
-          onClick={handleRecenter}
+          onClick={handleRecenterBus}
           className="flex items-center gap-2 bg-[#001712]/90 hover:bg-[#002b22] text-[#00E676] border border-[#00E676]/40 px-3 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md transition-all active:scale-95"
           title="Recenter Map to Bus Location"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="10"/>
-            <line x1="22" y1="12" x2="18" y2="12"/>
-            <line x1="6" y1="12" x2="2" y2="12"/>
-            <line x1="12" y1="6" x2="12" y2="2"/>
-            <line x1="12" y1="22" x2="12" y2="18"/>
+            <circle cx="12" cy="12" r="10" />
+            <line x1="22" y1="12" x2="18" y2="12" />
+            <line x1="6" y1="12" x2="2" y2="12" />
+            <line x1="12" y1="6" x2="12" y2="2" />
+            <line x1="12" y1="22" x2="12" y2="18" />
           </svg>
           Recenter Bus / বাসের অবস্থান
         </button>
+
+        {customerLocation ? (
+          <button
+            type="button"
+            onClick={handleRecenterCustomer}
+            className="flex items-center gap-2 bg-[#001712]/90 hover:bg-[#00243d] text-[#60b2ff] border border-[#0078FF]/50 px-3 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md transition-all active:scale-95"
+            title="Recenter Map to Your Location"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M12 2v3" />
+              <path d="M12 19v3" />
+              <path d="M2 12h3" />
+              <path d="M19 12h3" />
+            </svg>
+            My Location / আমার অবস্থান
+          </button>
+        ) : customerLocStatus === 'denied' ? (
+          <div className="bg-[#001712]/85 text-amber-300 border border-amber-400/30 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold backdrop-blur-md shadow">
+            Enable location to see your pin
+          </div>
+        ) : null}
       </div>
 
       {/* Live Status Pill at Bottom Left */}

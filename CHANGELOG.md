@@ -5,6 +5,53 @@
 
 ---
 
+# December 21, 2026 — Simplified Live Tracking Map, Strict Driver Bus Allotment & Background GPS Resilience
+
+**Date**: December 21, 2026 (2026-12-21)  
+**Author**: Subinoy Nath  
+**Milestone**: Customer + Bus Live Map, Allotted-Bus-Only Driver Console & Background Location Recovery  
+**Files Modified**:
+- `frontend/src/components/map/LeafletMapInner.tsx`
+- `frontend/src/app/bookings/track/[scheduleId]/page.tsx`
+- `frontend/src/app/globals.css`
+- `frontend/src/app/driver/page.tsx`
+- `frontend/src/app/driver/trip/[scheduleId]/page.tsx`
+- `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/hooks/useDriverLocation.ts`
+- `frontend/public/manifest.json` (new)
+- `frontend/src/app/layout.tsx`
+
+## Overview
+Simplified the passenger live tracking map to display only the live bus pointer and the customer's live location pointer (removing pickup/destination pins and route lines), restricted the driver console strictly to the driver's currently allotted bus(es), and hardened driver phone GPS tracking for tab switches, brief backgrounding, offline buffering, and home-screen PWA installation.
+
+## 1. Customer & Bus Live Map (No Route Highlighting)
+- **Map Overhaul** (`frontend/src/components/map/LeafletMapInner.tsx`, `frontend/src/app/globals.css`, `frontend/src/app/bookings/track/[scheduleId]/page.tsx`):
+  - Removed Origin (`O`), Destination (`D`), and Pickup pins, as well as the OSRM planned route polyline, traveled history polyline, and unused coordinate lookup helpers.
+  - Added live browser geolocation tracking (`watchPosition`) for the viewing customer, rendered as a blue pulsing pin (`.customer-pulse-ring`) with popup (*"Your Location / আপনার অবস্থান"*).
+  - Auto-fits bounds once when both bus and customer positions are discovered, and provides **Recenter Bus** and **My Location** buttons alongside a clean permission-denied hint.
+
+## 2. Strict Allotted-Bus Visibility in Driver Console
+- **Driver Query Scoping** (`frontend/src/app/driver/page.tsx`):
+  - Removed the `driver_id.eq` OR fallback for `role = 'driver'` accounts so drivers only see schedules for bus(es) where `vehicles.assigned_driver_id = user.id`, skipping schedule queries when no bus is allotted.
+- **Reassignment Sync** (`frontend/src/app/operator/fleet/actions.ts`):
+  - Updated `assignDriverToVehicle()` to sync all upcoming `scheduled` / `boarding` runs for that vehicle (including reassignments and unassignments) to prevent stale `driver_id` references.
+
+## 3. Background Driver GPS Resilience & PWA Manifest
+- **GPS Hook Hardening** (`frontend/src/hooks/useDriverLocation.ts`):
+  - Added a `15s` heartbeat fallback poll alongside `watchPosition` to recover when mobile browsers throttle continuous watches.
+  - Added `visibilitychange` and `pageshow` recovery to re-attach GPS, push a fresh fix, and flush offline-buffered IndexedDB points immediately upon returning to the app.
+  - Added `pagehide` buffering to capture the latest coordinate before tab suspension.
+  - Persists active tracking state in `localStorage` (`ps_active_driver_tracking_v1`) across reloads and cockpit-to-trip transitions; cleared explicitly on Stop Sharing, Trip End, or Logout.
+- **Cockpit Wake Lock & Installable Manifest** (`frontend/src/app/driver/page.tsx`, `frontend/src/app/driver/trip/[scheduleId]/page.tsx`, `frontend/public/manifest.json`, `frontend/src/app/layout.tsx`):
+  - Enabled `useScreenWakeLock()` directly in the Driver Cockpit with automatic resume for active allotted `in_transit` trips.
+  - Added Web App Manifest (`standalone` display mode starting at `/driver`) so drivers can install the console to their phone home screen.
+
+## 4. Verification
+- **ESLint**: 0 errors, 0 warnings across touched files.
+- **Production build (`next build`)**: Succeeded cleanly with exit code `0`.
+
+---
+
 # December 19, 2026 — Interactive Bus Seat Selection, Security Hardening, Header Notice Marquee & Unique Auth Identifiers
 
 **Date**: December 19, 2026 (2026-12-19)  

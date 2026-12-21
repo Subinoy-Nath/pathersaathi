@@ -1500,19 +1500,16 @@ export async function assignDriverToVehicle(vehicleId: string, driverId: string 
     return { success: false, error: getSafeErrorMessage(updateVehicleError, 'Failed to allot driver to this bus. Please try again.', 'assignDriverToVehicle') }
   }
 
-  // Keep unassigned upcoming schedules for this vehicle aligned
-  if (cleanDriverId) {
-    await supabase
-      .from('schedules')
-      .update({
-        driver_id: cleanDriverId,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('vehicle_id', vehicleId)
-      .is('driver_id', null)
-      .in('status', ['scheduled', 'boarding'])
-      .is('deleted_at', null)
-  }
+  // Sync upcoming scheduled/boarding runs for this bus to match its current allotted driver
+  await supabase
+    .from('schedules')
+    .update({
+      driver_id: cleanDriverId,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('vehicle_id', vehicleId)
+    .in('status', ['scheduled', 'boarding'])
+    .is('deleted_at', null)
 
   updateTag('vehicles')
   revalidatePath('/operator/fleet')

@@ -16,6 +16,7 @@ export const metadata: Metadata = {
     template: "%s | Pather Saathi",
   },
   description: "The premier ultra-local fleet booking platform for Barak Valley. Book bus tickets, charter vehicles, and manage routes across Sribhumi, Silchar, and Hailakandi securely.",
+  manifest: "/manifest.json",
   keywords: ["bus booking Silchar", "Sribhumi bus", "Hailakandi transport", "Barak Valley fleet", "ultra-local transit", "Pather Saathi", "charter booking Sribhumi"],
   openGraph: {
     title: "Pather Saathi | Bus & Charter Booking in Barak Valley",

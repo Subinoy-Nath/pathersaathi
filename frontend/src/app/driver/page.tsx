@@ -3,7 +3,12 @@
 import React, { useEffect, useState, useMemo, useSyncExternalStore } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/utils/supabase/client'
-import { useDriverLocation } from '@/hooks/useDriverLocation'
+import {
+  useDriverLocation,
+  getPersistedDriverTracking,
+  clearPersistedDriverTracking,
+} from '@/hooks/useDriverLocation'
+import { useScreenWakeLock } from '@/hooks/useScreenWakeLock'
 import { revalidateTrackingSchedules } from '@/app/actions'
 import { playTripStartCue } from '@/utils/audio'
 import { getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
@@ -103,6 +108,7 @@ export default function DriverCockpitPage() {
   const [refreshKey, setRefreshKey] = useState(0)
 
   const activeTrip = trips.find((t) => t.id === selectedTripId) || trips[0] || null
+  const wakeLock = useScreenWakeLock()
 
   // Direct cockpit GPS sharing hook for the active/selected allotted run
   const cockpitLocation = useDriverLocation({
@@ -110,6 +116,22 @@ export default function DriverCockpitPage() {
     vehicleId: activeTrip?.vehicle_id || '',
     driverId,
   })
+
+  // Auto-resume background GPS sharing if this allotted trip was actively sharing before tab reload
+  const autoResumedRef = React.useRef<string | null>(null)
+  useEffect(() => {
+    if (!activeTrip || !driverId) return
+    if (activeTrip.status !== 'in_transit') return
+    if (cockpitLocation.isTracking) return
+    if (autoResumedRef.current === activeTrip.id) return
+
+    const persisted = getPersistedDriverTracking()
+    if (persisted && persisted.scheduleId === activeTrip.id && persisted.driverId === driverId) {
+      autoResumedRef.current = activeTrip.id
+      cockpitLocation.startTracking()
+      void wakeLock.requestLock()
+    }
+  }, [activeTrip, cockpitLocation, driverId, wakeLock])
 
   // Hardware capability check
   useEffect(() => {
@@ -163,7 +185,20 @@ export default function DriverCockpitPage() {
         const myVehicleIds = myVehicles.map((v) => v.id)
         if (isMounted) setAllottedVehicles(myVehicles)
 
-        // 2. Fetch active schedules assigned to driver or via allotted bus
+        const isDriverRole = profile?.role === 'driver'
+        const safeVehicleIds = sanitizeFilterUuids(myVehicleIds)
+
+        // Drivers only see schedules belonging to the bus(es) currently allotted to them
+        if (isDriverRole && safeVehicleIds.length === 0) {
+          if (isMounted) {
+            setTrips([])
+            setSelectedTripId(null)
+            setError(null)
+          }
+          return
+        }
+
+        // 2. Fetch active schedules strictly for the driver's allotted bus(es)
         let schedQuery = supabase
           .from('schedules')
           .select(
@@ -195,14 +230,11 @@ export default function DriverCockpitPage() {
           .order('departure_time', { ascending: true })
           .limit(15)
 
-        if (profile?.role === 'driver' || myVehicleIds.length > 0) {
-          const safeVehicleIds = sanitizeFilterUuids(myVehicleIds)
-          if (safeVehicleIds.length > 0 && isValidUuid(user.id)) {
-            const vehicleFilter = safeVehicleIds.map((id) => `"${id}"`).join(',')
-            schedQuery = schedQuery.or(`driver_id.eq."${user.id}",vehicle_id.in.(${vehicleFilter})`)
-          } else {
-            schedQuery = schedQuery.eq('driver_id', user.id)
-          }
+        if (isDriverRole) {
+          schedQuery = schedQuery.in('vehicle_id', safeVehicleIds)
+        } else if (safeVehicleIds.length > 0 && isValidUuid(user.id)) {
+          const vehicleFilter = safeVehicleIds.map((id) => `"${id}"`).join(',')
+          schedQuery = schedQuery.or(`driver_id.eq."${user.id}",vehicle_id.in.(${vehicleFilter})`)
         }
 
         const { data: schedulesData, error: schedError } = await schedQuery
@@ -333,7 +365,7 @@ export default function DriverCockpitPage() {
 
     try {
       await ensureTripInTransit(trip)
-      cockpitLocation.stopTracking()
+      cockpitLocation.stopTracking(false)
       playTripStartCue()
       router.push(`/driver/trip/${scheduleId}`)
     } catch (err: unknown) {
@@ -352,7 +384,8 @@ export default function DriverCockpitPage() {
     if (!activeTrip) return
 
     if (cockpitLocation.isTracking) {
-      cockpitLocation.stopTracking()
+      cockpitLocation.stopTracking(true)
+      await wakeLock.releaseLock()
       return
     }
 
@@ -361,6 +394,7 @@ export default function DriverCockpitPage() {
     try {
       await ensureTripInTransit(activeTrip)
       cockpitLocation.startTracking()
+      await wakeLock.requestLock()
       playTripStartCue()
       setGpsReady(true)
     } catch (err: unknown) {
@@ -375,7 +409,9 @@ export default function DriverCockpitPage() {
   }
 
   const handleLogout = async () => {
-    cockpitLocation.stopTracking()
+    cockpitLocation.stopTracking(true)
+    clearPersistedDriverTracking()
+    await wakeLock.releaseLock()
     await supabase.auth.signOut()
     router.push('/driver/login')
   }

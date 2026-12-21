@@ -481,7 +481,7 @@ export default function DriverTripHUDPage({
               </button>
               <button
                 type="button"
-                onClick={location.isTracking ? location.stopTracking : location.startTracking}
+                onClick={location.isTracking ? () => location.stopTracking(true) : location.startTracking}
                 className={`px-2.5 py-1.5 rounded-xl font-bold text-[11px] flex items-center gap-1 border active:scale-95 ${
                   location.isTracking
                     ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'

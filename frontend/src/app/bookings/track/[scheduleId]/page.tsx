@@ -17,37 +17,7 @@ import {
   ChevronUp
 } from 'lucide-react'
 
-// Coordinates lookup for Barak Valley regional transit hubs
-const REGIONAL_COORDINATES: Record<string, { lat: number; lng: number }> = {
-  'silchar': { lat: 24.8333, lng: 92.7789 },
-  'silchar isbt': { lat: 24.8350, lng: 92.7750 },
-  'karimganj': { lat: 24.8698, lng: 92.3586 },
-  'sribhumi': { lat: 24.8698, lng: 92.3586 },
-  'sribhumi central': { lat: 24.8700, lng: 92.3600 },
-  'hailakandi': { lat: 24.6811, lng: 92.5647 },
-  'badarpur': { lat: 24.8966, lng: 92.5732 },
-  'badarpur ghat': { lat: 24.8966, lng: 92.5732 },
-  'kalain': { lat: 24.9750, lng: 92.5730 },
-  'algapur': { lat: 24.7700, lng: 92.6500 },
-  'katigorah': { lat: 24.9500, lng: 92.6000 },
-  'lala': { lat: 24.5500, lng: 92.6000 },
-  'patherkandi': { lat: 24.6340, lng: 92.3270 },
-  'lowairpoa': { lat: 24.4710, lng: 92.2980 },
-  'bazarichera': { lat: 24.4980, lng: 92.3480 },
-  'kotamoni': { lat: 24.4420, lng: 92.2750 }
-}
-
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-function getCoordsForLocation(name: string, fallbackLat: number, fallbackLng: number) {
-  const clean = name.toLowerCase().trim()
-  for (const [key, val] of Object.entries(REGIONAL_COORDINATES)) {
-    if (clean.includes(key) || key.includes(clean)) {
-      return val
-    }
-  }
-  return { lat: fallbackLat, lng: fallbackLng }
-}
 
 export default function PassengerTrackBusPage({
   params
@@ -61,7 +31,6 @@ export default function PassengerTrackBusPage({
   // Realtime Live Bus Tracking Hook
   const {
     currentLocation,
-    historyCoordinates,
     isLive,
     secondsSinceLastPing,
     tripStatus,
@@ -196,14 +165,8 @@ export default function PassengerTrackBusPage({
     }
   }, [scheduleId]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Resolve Map Points
   const originName = meta?.originName || 'Silchar ISBT'
   const destName = meta?.destName || 'Sribhumi Central'
-  const originCoords = getCoordsForLocation(originName, 24.8333, 92.7789)
-  const destCoords = getCoordsForLocation(destName, 24.8698, 92.3586)
-
-  const routeOrigin = { name: originName, lat: originCoords.lat, lng: originCoords.lng }
-  const routeDestination = { name: destName, lat: destCoords.lat, lng: destCoords.lng }
 
   if (loadingMeta) {
     return (
@@ -480,10 +443,7 @@ export default function PassengerTrackBusPage({
             scheduleId={scheduleId}
             vehicleName={meta?.vehicleName}
             vehicleRegistration={meta?.vehicleReg}
-            routeOrigin={routeOrigin}
-            routeDestination={routeDestination}
             currentLocation={currentLocation}
-            historyCoordinates={historyCoordinates}
             isLive={isLive}
           />
         </div>

@@ -1,11 +1,12 @@
 import HomeClient from './HomeClient'
-import { getTodaySchedules, getTodayIstRange, getReservedWholeVehicles, TodayScheduleItem } from './actions'
+import { getTodaySchedules, getTodayIstRange, TodayScheduleItem } from './actions'
 import { getCachedAuthSession } from '@/lib/authServer'
 import {
   getCachedLocations,
   getCachedActiveVehicles,
   getCachedActiveBroadcasts,
   getCachedPlatformSettings,
+  fetchUpcomingWholeVehicleReservations,
 } from '@/lib/cachedPublicData'
 
 export default async function Home({
@@ -26,12 +27,12 @@ export default async function Home({
   ])
   const { todayDateStr, nowMs } = todayRange
 
-  const [initialReservedRes, todayRes] = await Promise.all([
-    getReservedWholeVehicles(todayDateStr),
+  const [initialReservationsByDate, todayRes] = await Promise.all([
+    fetchUpcomingWholeVehicleReservations(todayDateStr),
     user ? getTodaySchedules() : Promise.resolve(null),
   ])
 
-  const initialReservedVehicleIds = initialReservedRes.success ? initialReservedRes.reservedVehicleIds : []
+  const initialReservedVehicleIds = initialReservationsByDate[todayDateStr] || []
   const initialTodaySchedules: TodayScheduleItem[] =
     todayRes && todayRes.success && todayRes.schedules ? todayRes.schedules : []
 
@@ -43,6 +44,7 @@ export default async function Home({
       initialUser={user ? { id: user.id, email: user.email } : null}
       initialTodaySchedules={initialTodaySchedules}
       initialReservedVehicleIds={initialReservedVehicleIds}
+      initialReservationsByDate={initialReservationsByDate}
       initialTab={initialTab}
       initialPlatformSettings={platformSettings}
       initialTodayDate={todayDateStr}

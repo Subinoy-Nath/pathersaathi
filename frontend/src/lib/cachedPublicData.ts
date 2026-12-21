@@ -199,3 +199,37 @@ export const getCachedTodaySchedulesRaw = unstable_cache(
   ['public-today-schedules-v3'],
   { revalidate: 10, tags: ['schedules'] }
 )
+
+/**
+ * Fetches all upcoming whole-bus reservations grouped by YYYY-MM-DD in one tiny query
+ * so date switches on the homepage happen instantaneously (0ms) on the client.
+ */
+export async function fetchUpcomingWholeVehicleReservations(
+  fromDate: string
+): Promise<Record<string, string[]>> {
+  const supabase = createPublicClient()
+  if (!supabase) return {}
+
+  const { data, error } = await supabase.rpc('get_upcoming_reserved_whole_vehicles', {
+    p_from_date: fromDate,
+  })
+
+  if (error || !Array.isArray(data)) {
+    if (error) {
+      console.error('[fetchUpcomingWholeVehicleReservations]', error)
+    }
+    return {}
+  }
+
+  const map: Record<string, string[]> = {}
+  for (const row of data) {
+    if (!row.travel_date || !row.vehicle_id) continue
+    if (!map[row.travel_date]) {
+      map[row.travel_date] = []
+    }
+    if (!map[row.travel_date].includes(row.vehicle_id)) {
+      map[row.travel_date].push(row.vehicle_id)
+    }
+  }
+  return map
+}

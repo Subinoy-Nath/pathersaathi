@@ -16,6 +16,7 @@ import {
 } from '@/lib/busSeatLayout'
 import { getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
 import { isValidIntInRange, isValidIsoDate, isValidUuid, sanitizePlainText } from '@/lib/inputValidation'
+import { normalizeIndianPhoneNumber } from '@/utils/phone'
 
 async function ensureBookingChannelAvailable(channel: 'ticket' | 'whole_bus'): Promise<string | null> {
   const settings = await getPlatformSettings()
@@ -136,7 +137,7 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
       available_seats, 
       base_fare,
       status,
-      vehicles(name, registration_number, features, capacity_seats)
+      vehicles(id, name, registration_number, features, capacity_seats, seat_booking_enabled)
     `)
     .in('route_id', validRouteIds)
     .eq('status', 'scheduled')
@@ -193,6 +194,31 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     return { success: false, error: 'No buses with enough available seats for this route on the selected date.' }
   }
 
+  const bookingCutoffMs = Date.now() + 10 * 60 * 1000
+  const openSchedules = (schedules || []).filter((schedule) => {
+    const depMs = new Date(schedule.departure_time).getTime()
+    return !isNaN(depMs) && depMs > bookingCutoffMs
+  })
+
+  if (openSchedules.length === 0) {
+    return {
+      success: false,
+      error: 'Booking for these buses has closed (ticket bookings close 10 minutes before departure).',
+    }
+  }
+
+  const seatBookableSchedules = openSchedules.filter((schedule) => {
+    const v = schedule.vehicles as { seat_booking_enabled?: boolean } | null
+    return v?.seat_booking_enabled !== false
+  })
+
+  if (seatBookableSchedules.length === 0) {
+    return {
+      success: false,
+      error: 'Seat booking is currently turned off by the operator for buses on this route.',
+    }
+  }
+
   // Lookup dynamic fares
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: dynamicFares } = await (supabase as any)
@@ -202,7 +228,7 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     .eq('destination_id', destinationId) as { data: { is_ac: boolean; fare_amount: number }[] | null };
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const formattedSchedules = schedules.map((schedule: any) => {
+  const formattedSchedules = seatBookableSchedules.map((schedule: any) => {
     const features = schedule.vehicles?.features || "";
     const isAc = features.includes("AC") && !features.includes("Non-AC");
     
@@ -327,7 +353,7 @@ export async function createTicketBooking(formData: FormData) {
   // 4. Verify schedule is valid and available
   const { data: schedule, error: scheduleError } = await supabase
     .from('schedules')
-    .select('id, total_seats, available_seats, vehicles(owner_id, seat_layout, users(whatsapp_number))')
+    .select('id, departure_time, total_seats, available_seats, vehicles(owner_id, seat_layout, seat_booking_enabled, users!vehicles_owner_id_fkey(whatsapp_number))')
     .eq('id', scheduleId)
     .eq('status', 'scheduled')
     .is('deleted_at', null)
@@ -337,11 +363,28 @@ export async function createTicketBooking(formData: FormData) {
     return { success: false, error: 'Schedule not found or no longer available.' }
   }
 
-  const bookingReference = generateBookingReference()
   const vehicleData = schedule.vehicles as {
     seat_layout?: unknown
+    seat_booking_enabled?: boolean
     users?: { whatsapp_number?: string } | null
   } | null | undefined
+
+  if (vehicleData?.seat_booking_enabled === false) {
+    return {
+      success: false,
+      error: 'Seat booking is currently disabled for this bus.',
+    }
+  }
+
+  const depMs = new Date(schedule.departure_time).getTime()
+  if (!isNaN(depMs) && depMs <= Date.now() + 10 * 60 * 1000) {
+    return {
+      success: false,
+      error: 'Booking is closed. Ticket bookings close 10 minutes before departure.',
+    }
+  }
+
+  const bookingReference = generateBookingReference()
   const operatorData = vehicleData?.users
   const whatsapp = operatorData?.whatsapp_number || '+916002089037'
 
@@ -546,12 +589,21 @@ export async function createWholeVehicleBooking(formData: FormData) {
     const vehicleIdsRaw = formData.get('vehicleIds') as string
     const travelDate = (formData.get('travelDate') as string)?.trim()
     const occasion = sanitizePlainText(formData.get('occasion'), 120)
+    const contactPhoneRaw = (formData.get('contactPhone') as string) || ''
 
     if (!vehicleIdsRaw || !travelDate || !occasion) {
       return { success: false, error: 'Please select at least one bus, a travel date, and an occasion.' }
     }
     if (!isValidIsoDate(travelDate)) {
       return { success: false, error: 'Invalid travel date provided.' }
+    }
+
+    const phoneValidation = normalizeIndianPhoneNumber(contactPhoneRaw)
+    if (!phoneValidation.valid) {
+      return {
+        success: false,
+        error: phoneValidation.error || 'Please enter a valid 10-digit mobile number.',
+      }
     }
 
     let vehicleIds: string[]
@@ -579,13 +631,20 @@ export async function createWholeVehicleBooking(formData: FormData) {
     // 4. Verify all vehicles exist and are active
     const { data: vehicles, error: vehicleError } = await supabase
       .from('vehicles')
-      .select('id, name, owner_id, users(whatsapp_number)')
+      .select('id, name, owner_id, users!vehicles_owner_id_fkey(whatsapp_number)')
       .in('id', uniqueVehicleIds)
       .eq('is_active', true)
       .is('deleted_at', null)
 
     if (vehicleError) {
-      return { success: false, error: 'Database error verifying vehicles.' }
+      return {
+        success: false,
+        error: getSafeErrorMessage(
+          vehicleError,
+          'Could not verify the selected buses right now. Please try again.',
+          'createWholeVehicleBooking:vehicles'
+        ),
+      }
     }
 
     if (!vehicles || vehicles.length !== uniqueVehicleIds.length) {
@@ -600,10 +659,17 @@ export async function createWholeVehicleBooking(formData: FormData) {
       p_travel_date: travelDate,
       p_occasion: occasion.trim(),
       p_customer_id: user.id,
-      p_booking_reference: bookingReference
+      p_booking_reference: bookingReference,
+      p_contact_phone: phoneValidation.normalized,
     })
 
     if (rpcError) {
+      if (rpcError.message?.includes('PHONE_REQUIRED')) {
+        return {
+          success: false,
+          error: 'A valid 10-digit Indian mobile number is required to book a whole bus.',
+        }
+      }
       if (rpcError.message?.includes('VEHICLE_ALREADY_RESERVED')) {
         return {
           success: false,
@@ -633,6 +699,7 @@ export async function createWholeVehicleBooking(formData: FormData) {
       booking_reference: bookingReference,
       operator_whatsapp: operatorWhatsapp,
       vehicle_names: vehicleNames,
+      contact_phone: phoneValidation.normalized,
       message: 'Whole vehicle booking submitted!'
     }
   } catch (err: unknown) {

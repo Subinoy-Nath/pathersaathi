@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Database } from '@/types/database.types';
-import { createWholeVehicleBooking, getReservedWholeVehicles, searchSchedules, getTodaySchedules, TodayScheduleItem } from "./actions";
+import { createWholeVehicleBooking, searchSchedules, getTodaySchedules, TodayScheduleItem } from "./actions";
 import { createClient } from "@/utils/supabase/client";
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import BroadcastAlertBanner, { BroadcastNotificationItem } from "@/components/common/BroadcastAlertBanner";
@@ -16,6 +16,7 @@ import SeatSelectionModal, { SeatModalSchedule } from "@/components/booking/Seat
 import SearchableLocationSelect from "@/components/common/SearchableLocationSelect";
 import AdBanner from "@/components/common/AdBanner";
 import { formatSeatNumbers } from "@/lib/busSeatLayout";
+import { normalizeIndianPhoneNumber } from "@/utils/phone";
 
 type Location = Database['public']['Tables']['locations']['Row'];
 type Vehicle = Database['public']['Tables']['vehicles']['Row'];
@@ -27,6 +28,7 @@ interface HomeClientProps {
   initialUser?: { id: string; email?: string } | null;
   initialTodaySchedules?: TodayScheduleItem[];
   initialReservedVehicleIds?: string[];
+  initialReservationsByDate?: Record<string, string[]>;
   initialTab?: 'book' | 'track';
   initialPlatformSettings?: PlatformSettings;
   initialTodayDate?: string;
@@ -40,6 +42,7 @@ type BookingResult = {
   booking_reference?: string;
   operator_whatsapp?: string;
   vehicle_names?: string;
+  contact_phone?: string;
   seat_numbers?: number[];
   message?: string;
 };
@@ -51,6 +54,7 @@ export default function HomeClient({
   initialUser = null,
   initialTodaySchedules = [],
   initialReservedVehicleIds = [],
+  initialReservationsByDate,
   initialTab = 'book',
   initialPlatformSettings = DEFAULT_PLATFORM_SETTINGS,
   initialTodayDate,
@@ -176,7 +180,13 @@ export default function HomeClient({
     total_seats: number;
     available_seats: number;
     base_fare: number | null;
-    vehicles: { name: string; registration_number: string | null; is_ac?: boolean } | null;
+    vehicles: {
+      id?: string;
+      name: string;
+      registration_number: string | null;
+      is_ac?: boolean;
+      seat_booking_enabled?: boolean;
+    } | null;
   };
 
   const [availableSchedules, setAvailableSchedules] = useState<AvailableSchedule[]>([]);
@@ -203,14 +213,26 @@ export default function HomeClient({
 
   const [busLoading, setBusLoading] = useState(false);
   const [busResult, setBusResult] = useState<BookingResult | null>(null);
+  const [charterPhoneModalOpen, setCharterPhoneModalOpen] = useState(false);
+  const [charterPhone, setCharterPhone] = useState('');
+  const [charterPhoneError, setCharterPhoneError] = useState<string | null>(null);
   const [wholeBusTravelDate, setWholeBusTravelDate] = useState<string>(todayDate);
-  const [reservedBusIds, setReservedBusIds] = useState<string[]>(initialReservedVehicleIds);
+  const [reservationsByDate, setReservationsByDate] = useState<Record<string, string[]>>(() => {
+    if (initialReservationsByDate) return initialReservationsByDate;
+    return initialReservedVehicleIds.length > 0 ? { [todayDate]: initialReservedVehicleIds } : {};
+  });
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
   const [availabilityWarning, setAvailabilityWarning] = useState<string | null>(null);
   const availabilityReqRef = useRef(0);
-  const reservedBusSet = useMemo(() => new Set(reservedBusIds), [reservedBusIds]);
+  const lastReservationsSyncRef = useRef<number>(initialNowMs ?? 0);
+  const reservedBusSet = useMemo(
+    () => new Set(reservationsByDate[wholeBusTravelDate] || []),
+    [reservationsByDate, wholeBusTravelDate]
+  );
 
   const busesRef = useRef<HTMLElement | null>(null);
+  const wholeBusFormRef = useRef<HTMLFormElement | null>(null);
+  const wholeBusFormCardRef = useRef<HTMLDivElement | null>(null);
   const heroCardRef = useRef<HTMLDivElement | null>(null);
   const searchInFlightRef = useRef(false);
   const busInFlightRef = useRef(false);
@@ -295,6 +317,41 @@ export default function HomeClient({
     };
   }, [heroTab]);
 
+  // Live Realtime updates for per-bus seat booking toggle while customer views search results
+  useEffect(() => {
+    if (searchStep !== 1) return;
+    const supabase = createClient();
+
+    const vehiclesChannel = supabase
+      .channel('home-search-vehicles')
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'vehicles' },
+        (payload) => {
+          const updated = payload.new as { id?: string; seat_booking_enabled?: boolean };
+          if (!updated?.id || typeof updated.seat_booking_enabled !== 'boolean') return;
+          setAvailableSchedules((prev) =>
+            prev.map((s) =>
+              s.vehicles && s.vehicles.id === updated.id
+                ? {
+                    ...s,
+                    vehicles: {
+                      ...s.vehicles,
+                      seat_booking_enabled: updated.seat_booking_enabled,
+                    },
+                  }
+                : s
+            )
+          );
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(vehiclesChannel);
+    };
+  }, [searchStep]);
+
   const refreshTodaySchedules = async () => {
     setTrackLoading(true);
     try {
@@ -316,33 +373,45 @@ export default function HomeClient({
     }
   };
 
-  const refreshWholeBusAvailability = async (dateStr: string) => {
-    const reqId = ++availabilityReqRef.current;
-    if (!dateStr) {
-      setReservedBusIds([]);
-      setAvailabilityWarning(null);
-      setAvailabilityLoading(false);
+  const syncUpcomingReservations = async (force = false) => {
+    const now = Date.now();
+    // Skip redundant network requests when our in-memory map was synced within 30s
+    if (!force && now - lastReservationsSyncRef.current < 30_000) {
       return;
     }
 
-    setAvailabilityLoading(true);
-    setAvailabilityWarning(null);
+    const reqId = ++availabilityReqRef.current;
     try {
-      const res = await getReservedWholeVehicles(dateStr);
+      const supabase = createClient();
+      const { data, error } = await supabase.rpc('get_upcoming_reserved_whole_vehicles', {
+        p_from_date: todayDate,
+      });
       if (reqId !== availabilityReqRef.current) return;
-      if (res.success) {
-        const nextReserved = res.reservedVehicleIds || [];
-        const nextSet = new Set(nextReserved);
-        setReservedBusIds(nextReserved);
-        setSelectedBuses((prev) => prev.filter((id) => !nextSet.has(id)));
-      } else {
-        setReservedBusIds([]);
-        setAvailabilityWarning(res.warning || 'Could not verify bus availability for this date.');
+      if (error || !Array.isArray(data)) {
+        return;
+      }
+
+      const nextMap: Record<string, string[]> = {};
+      for (const row of data) {
+        if (!row.travel_date || !row.vehicle_id) continue;
+        if (!nextMap[row.travel_date]) {
+          nextMap[row.travel_date] = [];
+        }
+        if (!nextMap[row.travel_date].includes(row.vehicle_id)) {
+          nextMap[row.travel_date].push(row.vehicle_id);
+        }
+      }
+
+      lastReservationsSyncRef.current = now;
+      setReservationsByDate(nextMap);
+      setAvailabilityWarning(null);
+
+      const currentReserved = new Set(nextMap[wholeBusTravelDate] || []);
+      if (currentReserved.size > 0) {
+        setSelectedBuses((prev) => prev.filter((id) => !currentReserved.has(id)));
       }
     } catch {
-      if (reqId !== availabilityReqRef.current) return;
-      setReservedBusIds([]);
-      setAvailabilityWarning('Could not verify bus availability for this date right now.');
+      // Keep the already-loaded reservation map intact; booking RPC still enforces conflicts
     } finally {
       if (reqId === availabilityReqRef.current) {
         setAvailabilityLoading(false);
@@ -353,7 +422,14 @@ export default function HomeClient({
   const handleWholeBusDateChange = (nextDate: string) => {
     setWholeBusTravelDate(nextDate);
     setBusResult(null);
-    void refreshWholeBusAvailability(nextDate);
+    setAvailabilityWarning(null);
+    // Instant 0ms update from preloaded map
+    const reservedForDate = new Set(reservationsByDate[nextDate] || []);
+    if (reservedForDate.size > 0) {
+      setSelectedBuses((prev) => prev.filter((id) => !reservedForDate.has(id)));
+    }
+    // Silent background sync directly with Supabase (only if stale > 30s)
+    void syncUpcomingReservations(false);
   };
 
   const toggleBusSelection = (busId: string) => {
@@ -434,35 +510,80 @@ export default function HomeClient({
     setTicketResult(result);
   };
 
-  const handleWholeVehicleBooking = async (formData: FormData) => {
+  const handleWholeVehicleBooking = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
     if (busInFlightRef.current || availabilityLoading) return;
     const bookedIds = [...selectedBuses].filter((id) => !reservedBusSet.has(id));
     if (bookedIds.length === 0) {
       setBusResult({ success: false, error: 'Please select at least one available bus.' });
+      wholeBusFormCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
+    if (!currentUserRef.current) {
+      setBusResult({ success: false, error: 'AUTH_REQUIRED' });
+      wholeBusFormCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    setCharterPhoneError(null);
+    setCharterPhoneModalOpen(true);
+  };
+
+  const handleConfirmCharterSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busInFlightRef.current || availabilityLoading) return;
+
+    const phoneRes = normalizeIndianPhoneNumber(charterPhone);
+    if (!phoneRes.valid) {
+      setCharterPhoneError(
+        phoneRes.error || 'Please enter a valid 10-digit Indian mobile number.'
+      );
+      return;
+    }
+
+    const bookedIds = [...selectedBuses].filter((id) => !reservedBusSet.has(id));
+    if (bookedIds.length === 0) {
+      setCharterPhoneModalOpen(false);
+      setBusResult({ success: false, error: 'Please select at least one available bus.' });
+      wholeBusFormCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    const formEl = wholeBusFormRef.current;
+    const formData = formEl ? new FormData(formEl) : new FormData();
     const bookingDate = wholeBusTravelDate;
+
+    setCharterPhoneError(null);
+    setCharterPhoneModalOpen(false);
     busInFlightRef.current = true;
     setBusLoading(true);
     setBusResult(null);
     formData.set('travelDate', bookingDate);
     formData.set('vehicleIds', JSON.stringify(bookedIds));
+    formData.set('contactPhone', phoneRes.normalized);
+
     try {
       const result = await createWholeVehicleBooking(formData);
       if (result.success) {
         setSelectedBuses([]);
-        setReservedBusIds((prev) => Array.from(new Set([...prev, ...bookedIds])));
-        void refreshWholeBusAvailability(bookingDate);
+        setCharterPhone('');
+        setReservationsByDate((prev) => ({
+          ...prev,
+          [bookingDate]: Array.from(new Set([...(prev[bookingDate] || []), ...bookedIds])),
+        }));
+        void syncUpcomingReservations(true);
       } else if ('reservedConflict' in result && result.reservedConflict) {
-        void refreshWholeBusAvailability(bookingDate);
+        void syncUpcomingReservations(true);
       }
       setBusResult(result);
-    } catch (e) {
-      console.error('Error in createWholeVehicleBooking:', e);
+    } catch (err) {
+      console.error('Error in createWholeVehicleBooking:', err);
       setBusResult({ success: false, error: 'An unexpected error occurred.' });
     } finally {
       busInFlightRef.current = false;
       setBusLoading(false);
+      setTimeout(() => {
+        wholeBusFormCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
     }
   };
 
@@ -1077,14 +1198,42 @@ export default function HomeClient({
                           
                           <div className="flex flex-col items-end gap-2">
                             <div className="text-xl font-bold text-[#00342b]">₹{(schedule.base_fare || 0) * parseInt(searchParams.seats || "1")}</div>
-                            <button
-                              type="button"
-                              onClick={() => setSeatModalSchedule(schedule)}
-                              className="bg-[#00affe] text-white px-5 py-2 rounded-xl font-bold text-sm shadow-md hover:bg-[#009ae0] hover:-translate-y-0.5 transition-all flex items-center justify-center gap-1.5 min-w-[130px]"
-                            >
-                              <span className="material-symbols-outlined text-[17px]">event_seat</span>
-                              Select Seats
-                            </button>
+                            {(() => {
+                              const isSeatBookingDisabled =
+                                schedule.vehicles?.seat_booking_enabled === false
+                              const isBookingClosed =
+                                isSeatBookingDisabled ||
+                                (nowMs > 0 &&
+                                  !isNaN(depDateObj.getTime()) &&
+                                  depDateObj.getTime() - nowMs <= 10 * 60 * 1000)
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={isBookingClosed}
+                                  onClick={() => {
+                                    if (!isBookingClosed) setSeatModalSchedule(schedule)
+                                  }}
+                                  className={`px-5 py-2 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 min-w-[130px] transition-all ${
+                                    isBookingClosed
+                                      ? 'bg-gray-200 text-gray-600 border border-gray-300 cursor-not-allowed'
+                                      : 'bg-[#00affe] text-white shadow-md hover:bg-[#009ae0] hover:-translate-y-0.5'
+                                  }`}
+                                >
+                                  <span className="material-symbols-outlined text-[17px]">
+                                    {isSeatBookingDisabled
+                                      ? 'block'
+                                      : isBookingClosed
+                                        ? 'schedule'
+                                        : 'event_seat'}
+                                  </span>
+                                  {isSeatBookingDisabled
+                                    ? 'Booking Off'
+                                    : isBookingClosed
+                                      ? 'Booking Closed'
+                                      : 'Select Seats'}
+                                </button>
+                              )
+                            })()}
                           </div>
                         </div>
                       )
@@ -1110,7 +1259,7 @@ export default function HomeClient({
           </div>
         </div>
 
-        <form action={handleWholeVehicleBooking}>
+        <form ref={wholeBusFormRef} onSubmit={handleWholeVehicleBooking}>
           {!platformSettings.whole_bus_booking_enabled && (
             <div className="mb-8 p-6 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-start sm:items-center gap-4 shadow-sm">
               <div className="w-12 h-12 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
@@ -1128,7 +1277,7 @@ export default function HomeClient({
           )}
 
           {/* Form Actions for whole booking */}
-          <div className={`bg-white rounded-[16px] shadow-sm p-6 mb-10 grid grid-cols-1 md:grid-cols-2 gap-5 border border-black/5 luminous-shadow relative z-10 ${!platformSettings.whole_bus_booking_enabled ? 'opacity-60 pointer-events-none select-none' : ''}`}>
+          <div ref={wholeBusFormCardRef} className={`bg-white rounded-[16px] shadow-sm p-6 mb-10 grid grid-cols-1 md:grid-cols-2 gap-5 border border-black/5 luminous-shadow relative z-10 ${!platformSettings.whole_bus_booking_enabled ? 'opacity-60 pointer-events-none select-none' : ''}`}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 col-span-1 md:col-span-2">
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 ml-1">
@@ -1209,15 +1358,31 @@ export default function HomeClient({
             ) : null}
 
             {busResult?.success && (
-              <div className="col-span-1 md:col-span-2 p-6 bg-green-50 rounded-xl flex flex-col items-center">
-                <h3 className="text-2xl font-bold text-green-800 mb-2">Charter Request Submitted!</h3>
-                <p className="text-green-700 mb-1">Reference: <strong>{busResult.booking_reference}</strong></p>
-                <p className="text-green-600 text-sm mb-4 text-center">Vehicles: {busResult.vehicle_names}</p>
+              <div className="col-span-1 md:col-span-2 p-6 bg-green-50 border border-green-200 rounded-2xl flex flex-col items-center text-center gap-2">
+                <div className="w-12 h-12 rounded-full bg-green-100 text-green-700 flex items-center justify-center mb-1">
+                  <span className="material-symbols-outlined text-3xl">check_circle</span>
+                </div>
+                <h3 className="text-2xl font-bold text-green-800">Charter Request Submitted!</h3>
+                <p className="text-green-700 text-sm">Reference: <strong>{busResult.booking_reference}</strong></p>
+                <p className="text-green-700 text-sm">Vehicles: <strong>{busResult.vehicle_names}</strong></p>
+                {busResult.contact_phone && (
+                  <p className="text-xs font-semibold text-[#004d40] bg-white border border-green-200 px-3 py-1 rounded-full">
+                    Callback Number: {busResult.contact_phone}
+                  </p>
+                )}
+                <div className="w-full max-w-lg mt-2 p-4 rounded-xl bg-white border border-green-200 space-y-1.5">
+                  <p className="text-sm font-bold text-[#00342b]">
+                    You will receive a call soon from our side for confirmation.
+                  </p>
+                  <p className="text-sm font-semibold text-[#004d40]" lang="bn">
+                    নিশ্চিতকরণের জন্য আমাদের পক্ষ থেকে শীঘ্রই আপনাকে কল করা হবে।
+                  </p>
+                </div>
                 <a
-                  href={`https://wa.me/${(busResult.operator_whatsapp || '').replace(/[^0-9]/g, '')}?text=Hello,%20I%20have%20submitted%20a%20whole%20bus%20booking%20on%20Pather%20Saathi.%20Reference:%20${busResult.booking_reference}.%20Vehicles:%20${encodeURIComponent(busResult.vehicle_names || '')}`}
+                  href={`https://wa.me/${(busResult.operator_whatsapp || '').replace(/[^0-9]/g, '')}?text=Hello,%20I%20have%20submitted%20a%20whole%20bus%20booking%20on%20Pather%20Saathi.%20Reference:%20${busResult.booking_reference}.%20Vehicles:%20${encodeURIComponent(busResult.vehicle_names || '')}%20Phone:%20${encodeURIComponent(busResult.contact_phone || '')}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="button-gradient text-white px-6 py-3 rounded-xl font-bold hover:opacity-90 transition shadow-md"
+                  className="mt-2 button-gradient text-white px-6 py-3 rounded-xl font-bold hover:opacity-90 transition shadow-md"
                 >
                   Confirm via WhatsApp
                 </a>
@@ -1227,7 +1392,7 @@ export default function HomeClient({
             {/* Removed Static Inline Button as requested */}
 
             {/* Smooth Sliding Floating Bar */}
-            <div className={`fixed bottom-0 left-0 w-full bg-white shadow-[0_-10px_40px_-15px_rgba(0,0,0,0.15)] border-t border-gray-100 p-4 md:p-6 z-[100] flex justify-between items-center transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${selectedBuses.length > 0 && platformSettings.whole_bus_booking_enabled ? 'translate-y-0' : 'translate-y-full'}`}>
+            <div className={`fixed bottom-0 left-0 w-full bg-white shadow-[0_-10px_40px_-15px_rgba(0,0,0,0.15)] border-t border-gray-100 p-4 md:p-6 z-[100] flex justify-between items-center transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${(selectedBuses.length > 0 || busLoading) && platformSettings.whole_bus_booking_enabled ? 'translate-y-0' : 'translate-y-full'}`}>
               <div className="max-w-7xl mx-auto w-full flex justify-between items-center">
                 <p className="text-sm md:text-base font-semibold text-[#3f4945]">
                   {busLoading
@@ -1430,6 +1595,125 @@ export default function HomeClient({
           </div>
         </div>
       </section>
+
+      {charterPhoneModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="charter-phone-modal-title"
+          data-testid="charter-phone-modal"
+          className="fixed inset-0 z-[140] bg-[#001712]/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busLoading) {
+              setCharterPhoneModalOpen(false);
+            }
+          }}
+        >
+          <form
+            onSubmit={handleConfirmCharterSubmit}
+            className="bg-white rounded-3xl shadow-2xl border border-white/70 w-full max-w-md overflow-hidden"
+          >
+            <div className="px-6 py-4 bg-gradient-to-r from-[#00342b] to-[#004d40] text-white flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 id="charter-phone-modal-title" className="text-lg font-extrabold flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[#00affe]">call</span>
+                  Enter Your Phone Number
+                </h3>
+                <p className="text-xs text-white/80 mt-0.5">
+                  {selectedBuses.length} bus{selectedBuses.length > 1 ? 'es' : ''} • {wholeBusTravelDate}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCharterPhoneModalOpen(false)}
+                aria-label="Close phone number dialog"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="space-y-1 text-xs text-[#3f4945] leading-relaxed">
+                <p>Please share your mobile number so our team can call you to confirm your booking.</p>
+                <p className="font-medium text-[#004d40]" lang="bn">
+                  বুকিং নিশ্চিত করতে কল করার জন্য অনুগ্রহ করে আপনার মোবাইল নম্বর দিন।
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="charterContactPhone" className="text-xs font-bold text-[#00342b]">
+                  Mobile Number *
+                </label>
+                <div className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 bg-[#f8fafb] focus-within:ring-2 transition ${
+                  charterPhoneError
+                    ? 'border-red-400 focus-within:ring-red-200'
+                    : 'border-[#bfc9c4] focus-within:ring-[#00affe]'
+                }`}>
+                  <span className="text-sm font-bold text-[#3f4945] select-none">+91</span>
+                  <input
+                    id="charterContactPhone"
+                    type="tel"
+                    inputMode="numeric"
+                    autoFocus
+                    required
+                    maxLength={14}
+                    value={charterPhone}
+                    onChange={(e) => {
+                      setCharterPhone(e.target.value);
+                      if (charterPhoneError) setCharterPhoneError(null);
+                    }}
+                    placeholder="98765 43210"
+                    className="w-full bg-transparent outline-none text-base font-semibold text-[#00342b]"
+                  />
+                </div>
+                {charterPhoneError && (
+                  <p role="alert" className="text-xs font-semibold text-red-700">
+                    {charterPhoneError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCharterPhoneModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl border border-[#bfc9c4]/60 text-[#3f4945] text-sm font-bold hover:bg-gray-50 transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busLoading || !normalizeIndianPhoneNumber(charterPhone).valid}
+                  className="button-gradient text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-md hover:opacity-90 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-[17px]">send</span>
+                  Submit Request
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {busLoading && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="charter-loading-overlay"
+          className="fixed inset-0 z-[150] bg-[#001712]/55 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-3xl shadow-2xl border border-white/70 px-8 py-7 max-w-sm w-full text-center flex flex-col items-center gap-3">
+            <div className="w-12 h-12 rounded-full border-4 border-[#006493]/20 border-t-[#00affe] animate-spin" />
+            <h3 className="text-lg font-extrabold text-[#00342b]">
+              Processing Charter Request...
+            </h3>
+            <p className="text-xs text-[#3f4945] leading-relaxed">
+              Please wait while we reserve your selected bus{selectedBuses.length > 1 ? 'es' : ''}. Do not click again or refresh the page.
+            </p>
+          </div>
+        </div>
+      )}
 
       {seatModalSchedule && (
         <SeatSelectionModal

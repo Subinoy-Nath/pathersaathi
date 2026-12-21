@@ -2,20 +2,28 @@ import { cookies } from 'next/headers'
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
-import BookingActionButtons from '@/components/BookingActionButtons'
+import OperatorBookingsSection, { OperatorBookingRow } from '@/components/operator/OperatorBookingsSection'
 import LiveBookingsRefresher from '@/components/LiveBookingsRefresher'
-import ClearHistoryButton from '@/components/ClearHistoryButton'
-import AnimatedTableBody from '@/components/AnimatedTableBody'
 import Image from 'next/image'
 import { resolveStaticImage } from '@/lib/staticAssets'
 import { getCachedAuthSession } from '@/lib/authServer'
-import { formatSeatNumbers } from '@/lib/busSeatLayout'
 import { sanitizeFilterUuids } from '@/lib/inputValidation'
 
 export const dynamic = 'force-dynamic'
 
 export default async function OperatorDashboard() {
   const supabase = await createClient()
+  const todayIstStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+  const [ty, tm, td] = todayIstStr.split('-').map(Number)
+  const cutoffYear = tm === 1 ? ty - 1 : ty
+  const cutoffMonth = tm === 1 ? 12 : tm - 1
+  const cutoffDay = Math.min(td, new Date(Date.UTC(cutoffYear, cutoffMonth, 0)).getUTCDate())
+  const oneMonthAgoIstStr = `${cutoffYear}-${String(cutoffMonth).padStart(2, '0')}-${String(cutoffDay).padStart(2, '0')}`
 
   // Authenticate user (request-memoized across PlatformShell & page)
   const { user } = await getCachedAuthSession()
@@ -78,13 +86,14 @@ export default async function OperatorDashboard() {
         status,
         travel_date,
         occasion,
+        contact_phone,
         seats_requested,
         seat_numbers,
         updated_at,
         users!bookings_customer_id_fkey ( name, phone_number ),
         schedules (
           departure_time,
-          vehicles ( name, registration_number ),
+          vehicles ( id, name, registration_number ),
           routes (
             origin:locations!routes_origin_id_fkey ( name ),
             destination:locations!routes_destination_id_fkey ( name )
@@ -95,8 +104,9 @@ export default async function OperatorDashboard() {
         )
       `)
       .is('deleted_at', null)
+      .gte('travel_date', oneMonthAgoIstStr)
       .order('created_at', { ascending: false })
-      .limit(50)
+      .limit(200)
 
     // Construct the OR filter for schedule_id OR id in bvBookingIds
     // NOTE: PostgREST in.() with UUIDs requires each value to be double-quoted
@@ -244,170 +254,75 @@ export default async function OperatorDashboard() {
           </section>
 
           {/* Recent Bookings Section */}
-          <section className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xl font-bold text-[#00342b]">Recent Bookings</h2>
-              <div className="flex gap-2">
-                <ClearHistoryButton />
-                <button 
-                  className="bg-[#e6e8e9] px-4 py-1.5 rounded-lg text-xs font-medium hover:bg-[#d8dbdc] hover:-translate-y-0.5 transition-all duration-200"
-                  title="Export currently visible bookings to a CSV file"
-                >
-                  Export CSV
-                </button>
-                <button 
-                  className="bg-[#e6e8e9] px-4 py-1.5 rounded-lg text-xs font-medium hover:bg-[#d8dbdc] hover:-translate-y-0.5 transition-all duration-200"
-                  title="Filter bookings by date, status, or route"
-                >
-                  Filters
-                </button>
-              </div>
-            </div>
+          {(() => {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const normalizedBookings: OperatorBookingRow[] = bookings.map((b: any) => {
+              const cust = b.users
+              const isWholeVehicle = b.booking_type === 'whole_vehicle'
+              const sched = b.schedules
+              const originName = sched?.routes?.origin?.name || 'Unknown'
+              const destName = sched?.routes?.destination?.name || 'Unknown'
 
-            <div className="glass-card rounded-2xl border border-white/40 overflow-hidden shadow-xl shadow-[#00342b]/5">
-              <div className="overflow-x-auto glass-scroll">
-                <table className="w-full text-left border-collapse block md:table">
-                  <thead className="hidden md:table-header-group">
-                    <tr className="bg-[#e6e8e9] border-b border-[#bfc9c4]/50">
-                      <th className="px-6 py-4 text-sm text-[#00342b] font-bold uppercase tracking-wider">Reference</th>
-                      <th className="px-6 py-4 text-sm text-[#00342b] font-bold uppercase tracking-wider">Customer</th>
-                      <th className="px-6 py-4 text-sm text-[#00342b] font-bold uppercase tracking-wider">Trip Details</th>
-                      <th className="px-6 py-4 text-sm text-[#00342b] font-bold uppercase tracking-wider">Date</th>
-                      <th className="px-6 py-4 text-sm text-[#00342b] font-bold text-center uppercase tracking-wider">Seats</th>
-                      <th className="px-6 py-4 text-sm text-[#00342b] font-bold uppercase tracking-wider">Status & Actions</th>
-                    </tr>
-                  </thead>
-                  <AnimatedTableBody className="divide-y divide-[#bfc9c4]/20 block w-full md:table-row-group">
-                    {bookings.length === 0 ? (
-                      <tr className="block w-full md:table-row">
-                        <td colSpan={6} className="py-20 text-center block w-full md:table-cell relative overflow-hidden">
-                          <div className="absolute inset-0 bg-gradient-to-b from-[#f8fafb]/0 via-[#e2f1ec]/20 to-[#f8fafb]/0"></div>
-                          <div className="flex flex-col items-center justify-center gap-4 relative z-10">
-                            <div className="w-20 h-20 rounded-full bg-gradient-to-br from-[#e2f1ec] to-white flex items-center justify-center mb-2 shadow-[0_8px_16px_rgba(0,175,254,0.1)] border border-white/80 hover:-translate-y-2 transition-transform duration-500 cursor-default">
-                              <span className="material-symbols-outlined text-[40px] text-[#00affe]">receipt_long</span>
-                            </div>
-                            <h3 className="text-xl font-bold text-[#00342b]">No Bookings Yet</h3>
-                            <p className="text-sm text-[#3f4945] max-w-md mx-auto leading-relaxed">Your incoming passenger tickets and whole vehicle charters will automatically populate here once customers start booking.</p>
-                          </div>
-                        </td>
-                      </tr>
-                    ) : (
-                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                      bookings.map((b: any) => {
-                        const cust = b.users
-                        const isWholeVehicle = b.booking_type === 'whole_vehicle'
-                        const sched = b.schedules
-                        const originName = sched?.routes?.origin?.name || 'Unknown'
-                        const destName = sched?.routes?.destination?.name || 'Unknown'
+              let formattedTime = 'Unknown'
+              if (sched?.departure_time) {
+                const dt = new Date(sched.departure_time)
+                if (!isNaN(dt.getTime())) {
+                  formattedTime = dt.toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: true,
+                    timeZone: 'Asia/Kolkata',
+                  })
+                } else {
+                  formattedTime = sched.departure_time.substring(0, 5)
+                }
+              }
 
+              const customerName = cust?.name || 'Guest'
+              const travelDate = b.travel_date || ''
+              const displayDate = travelDate
+                ? new Date(travelDate).toLocaleDateString('en-IN', {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                    timeZone: 'Asia/Kolkata',
+                  })
+                : '—'
 
-                        let formattedTime = 'Unknown'
-                        if (sched?.departure_time) {
-                          const dt = new Date(sched.departure_time)
-                          if (!isNaN(dt.getTime())) {
-                            formattedTime = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })
-                          } else {
-                            formattedTime = sched.departure_time.substring(0, 5)
-                          }
-                        }
+              return {
+                id: b.id,
+                bookingReference: b.booking_reference || '',
+                isWholeVehicle,
+                status: b.status || 'pending',
+                travelDate,
+                displayDate,
+                occasion: isWholeVehicle ? b.occasion || '' : '',
+                customerName,
+                customerInitials: customerName.substring(0, 2).toUpperCase(),
+                callbackPhone: b.contact_phone || cust?.phone_number || null,
+                accountPhone: cust?.phone_number || null,
+                vehicleId: !isWholeVehicle ? sched?.vehicles?.id || null : null,
+                vehicleName: !isWholeVehicle ? sched?.vehicles?.name || 'Unknown Bus' : '',
+                vehicleRegNo: !isWholeVehicle ? sched?.vehicles?.registration_number || '' : '',
+                departureTimeLabel: !isWholeVehicle ? formattedTime : '',
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                vehicleNames: (b.booking_vehicles || []).map((bv: any) => bv.vehicles?.name).filter(Boolean).join(', '),
+                routeLabel: `${originName} → ${destName}`,
+                routeSubLabel: `${sched?.vehicles?.name || ''}${sched?.vehicles?.name ? ' • ' : ''}${formattedTime}`,
+                seatsRequested: b.seats_requested ?? null,
+                seatNumbers: b.seat_numbers ?? null,
+                isPastDate: Boolean(travelDate && travelDate < todayIstStr),
+              }
+            })
 
-                        // Determine initial badge letter
-                        const initials = cust?.name ? cust.name.substring(0, 2).toUpperCase() : 'GU'
-
-                        return (
-                          <tr key={b.id} className="hover:bg-[#00342b]/5 transition-colors group block w-full md:table-row bg-white/40 md:bg-transparent rounded-2xl md:rounded-none border border-white/60 md:border-none p-4 mb-4 md:mb-0 shadow-sm md:shadow-none">
-                            <td className="px-0 md:px-6 py-2 md:py-4 block w-full md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Reference</div>
-                              <div className="font-mono text-[#00affe] font-bold text-lg md:text-base">{b.booking_reference}</div>
-                              {isWholeVehicle && (
-                                <span className="inline-block mt-1 bg-purple-100 text-purple-800 text-[10px] uppercase tracking-wider font-bold px-2 py-0.5 rounded">Whole Bus</span>
-                              )}
-                            </td>
-                            <td className="px-0 md:px-6 py-3 md:py-4 block w-full md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-2">Customer</div>
-                              <div className="flex items-center gap-3">
-                                <div className="w-8 h-8 rounded-full bg-[#afefdd] flex items-center justify-center text-[#00201a] font-bold text-[12px]">{initials}</div>
-                                <div className="flex flex-col">
-                                  <span className="text-sm font-semibold text-[#191c1d]">{cust?.name || 'Guest'}</span>
-                                  <span className="text-xs text-[#3f4945]">{cust?.phone_number || 'N/A'}</span>
-                                </div>
-                              </div>
-                            </td>
-                            <td className="px-0 md:px-6 py-3 md:py-4 block w-full md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-2">Trip Details</div>
-                              <div className="flex flex-col">
-                                {isWholeVehicle ? (
-                                  <>
-                                    <span className="text-sm font-medium text-[#191c1d]">Vehicles:</span>
-                                    {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-                                    <span className="text-xs text-[#3f4945]">{b.booking_vehicles?.map((bv: any) => bv.vehicles?.name).join(', ')}</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <span className="text-sm font-medium text-[#191c1d]">{originName} → {destName}</span>
-                                    <span className="text-xs text-[#3f4945]">{sched?.vehicles?.name} • {formattedTime}</span>
-                                  </>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-0 md:px-6 py-3 md:py-4 text-sm text-[#191c1d] block w-full md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Date</div>
-                              {isWholeVehicle ? (
-                                <>
-                                  <div className="font-medium">
-                                    {b.travel_date
-                                      ? new Date(b.travel_date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'Asia/Kolkata' })
-                                      : '—'}
-                                  </div>
-                                  {b.occasion && (
-                                    <div className="text-xs text-[#3f4945] mt-0.5 italic">{b.occasion}</div>
-                                  )}
-                                </>
-                              ) : (
-                                <div className="font-medium">{b.travel_date}</div>
-                              )}
-                            </td>
-                            <td className="px-0 md:px-6 py-3 md:py-4 text-sm text-[#191c1d] text-left md:text-center font-bold block w-full md:table-cell border-b border-[#bfc9c4]/20 md:border-none">
-                              <div className="md:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Seats</div>
-                              {isWholeVehicle ? (
-                                'Whole Bus'
-                              ) : (
-                                <div className="flex flex-col md:items-center gap-0.5">
-                                  <span>{b.seats_requested}</span>
-                                  {b.seat_numbers && b.seat_numbers.length > 0 && (
-                                    <span className="text-[11px] font-semibold text-[#004d40] bg-[#004d40]/10 px-2 py-0.5 rounded-md w-fit">
-                                      #{formatSeatNumbers(b.seat_numbers)}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-0 md:px-6 pt-4 pb-2 md:py-4 block w-full md:table-cell">
-                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                                <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${b.status === 'pending' ? 'bg-yellow-100 text-yellow-800' :
-                                  b.status === 'approved' ? 'bg-green-100 text-green-700' :
-                                    b.status === 'rejected' ? 'bg-red-100 text-red-700' :
-                                      'bg-gray-200 text-gray-800'
-                                  }`}>
-                                  {b.status}
-                                </span>
-                                <BookingActionButtons
-                                  bookingId={b.id}
-                                  currentStatus={b.status}
-                                  customerPhone={cust?.phone_number}
-                                  bookingReference={b.booking_reference}
-                                />
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })
-                    )}
-                  </AnimatedTableBody>
-                </table>
-              </div>
-            </div>
-          </section>
+            return (
+              <OperatorBookingsSection
+                bookings={normalizedBookings}
+                operatorName={profile?.name || 'Operator'}
+                todayIstStr={todayIstStr}
+              />
+            )
+          })()}
         </main>
       </div>
     </div>

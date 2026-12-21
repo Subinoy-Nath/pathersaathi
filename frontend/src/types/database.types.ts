@@ -175,6 +175,7 @@ export type Database = {
         Row: {
           booking_reference: string
           booking_type: string
+          contact_phone: string | null
           created_at: string
           customer_id: string
           deleted_at: string | null
@@ -192,6 +193,7 @@ export type Database = {
         Insert: {
           booking_reference: string
           booking_type: string
+          contact_phone?: string | null
           created_at?: string
           customer_id: string
           deleted_at?: string | null
@@ -209,6 +211,7 @@ export type Database = {
         Update: {
           booking_reference?: string
           booking_type?: string
+          contact_phone?: string | null
           created_at?: string
           customer_id?: string
           deleted_at?: string | null
@@ -862,6 +865,7 @@ export type Database = {
           permit_expiry_date: string | null
           price_per_day: number | null
           registration_number: string | null
+          seat_booking_enabled: boolean
           seat_layout: Json | null
           updated_at: string
           vehicle_type: string
@@ -883,6 +887,7 @@ export type Database = {
           permit_expiry_date?: string | null
           price_per_day?: number | null
           registration_number?: string | null
+          seat_booking_enabled?: boolean
           seat_layout?: Json | null
           updated_at?: string
           vehicle_type?: string
@@ -904,6 +909,7 @@ export type Database = {
           permit_expiry_date?: string | null
           price_per_day?: number | null
           registration_number?: string | null
+          seat_booking_enabled?: boolean
           seat_layout?: Json | null
           updated_at?: string
           vehicle_type?: string
@@ -951,9 +957,17 @@ export type Database = {
         Args: { p_travel_date: string }
         Returns: string[]
       }
+      get_upcoming_reserved_whole_vehicles: {
+        Args: { p_from_date: string }
+        Returns: {
+          travel_date: string
+          vehicle_id: string
+        }[]
+      }
       book_whole_vehicle_atomic: {
         Args: {
           p_booking_reference: string
+          p_contact_phone: string
           p_customer_id: string
           p_occasion: string
           p_travel_date: string

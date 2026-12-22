@@ -778,8 +778,15 @@ export async function revalidateTrackingSchedules() {
   revalidatePath('/')
 }
 
+function addDaysToIsoDate(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d + days))
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`
+}
+
 /**
- * Fetches today's active/available bus runs for logged-in users.
+ * Fetches active/available bus runs for Today, Tomorrow, and Day After Tomorrow (IST)
+ * for logged-in users so switching day tabs is instant with zero extra network calls.
  * Pass fresh=true on client refreshes / realtime updates to bypass the 10s SSR cache.
  */
 export async function getTodaySchedules(fresh = false): Promise<{
@@ -793,15 +800,17 @@ export async function getTodaySchedules(fresh = false): Promise<{
     return { success: false, error: 'AUTH_REQUIRED', schedules: [] }
   }
 
-  // 2. Compute date boundaries for today in Asia/Kolkata (IST)
-  const { startIso, endIso } = await getTodayIstRange()
+  // 2. Compute 3-day date boundaries in Asia/Kolkata (IST): today, tomorrow, day after tomorrow
+  const { startIso, todayDateStr } = await getTodayIstRange()
+  const dayAfterDateStr = addDaysToIsoDate(todayDateStr, 2)
+  const rangeEndIso = new Date(`${dayAfterDateStr}T23:59:59.999+05:30`).toISOString()
 
-  // 3. Read today's active/available & live runs
+  // 3. Read today's + next 2 days' active/available & live runs
   const supabase = await createClient()
   const [{ data: rawSchedules, error }, { data: recentTelemetry }] = await Promise.all([
     fresh
-      ? fetchTodaySchedulesFresh(startIso, endIso)
-      : getCachedTodaySchedulesRaw(startIso, endIso),
+      ? fetchTodaySchedulesFresh(startIso, rangeEndIso)
+      : getCachedTodaySchedulesRaw(startIso, rangeEndIso),
     supabase
       .from('trip_locations')
       .select('schedule_id')

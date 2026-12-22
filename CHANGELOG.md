@@ -91,6 +91,15 @@ Expanded operator fleet management and passenger browsing with bulk schedule del
 - **Test Type Fix** (`frontend/src/tests/driverAssignmentFlow.test.ts`):
   - Replaced 5 two-argument `assert.ifError(err, message)` calls with `assert.equal(err, null, message)` to fix pre-existing `TS2554` errors across `tsc --noEmit`.
 
+## 7. 3-Day Schedule View (Today, Tomorrow & Day After Tomorrow)
+- **3-Day Fetch & Cache** (`frontend/src/app/actions.ts`, `frontend/src/lib/cachedPublicData.ts`):
+  - Updated `getTodaySchedules()` to fetch active/scheduled runs from **today 00:00 IST through day after tomorrow 23:59:59 IST** in a single query (plus any currently active `in_transit`, `boarding`, or `paused` run), keeping `getTodayIstRange()` unchanged for existing callers and tests.
+  - Bumped cache key to `public-today-schedules-v5`.
+- **Homepage Day Switcher** (`frontend/src/app/HomeClient.tsx`):
+  - Added an instant **Today / Tomorrow / Day After** tab switcher with short dates and per-day run counts inside the **Active & Upcoming Runs** panel.
+  - Grouped runs by IST calendar date (keeping live/boarding/paused runs on **Today**), with pickup/destination filtering and empty states adapting to the selected day.
+  - Used `initialTodayDate` in `trackDays` `useMemo` and memoized `activeDaySchedules` to avoid TDZ errors and hook warnings.
+
 ---
 
 # December 21, 2026 — Live Tracking Search, Charter Availability, Cabin Seats, Shared Bus Photo Upload & Polish

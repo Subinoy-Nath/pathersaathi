@@ -197,7 +197,7 @@ export async function fetchTodaySchedulesFresh(
  */
 export const getCachedTodaySchedulesRaw = unstable_cache(
   fetchTodaySchedulesFresh,
-  ['public-today-schedules-v4'],
+  ['public-today-schedules-v5'],
   { revalidate: 10, tags: ['schedules'] }
 )
 

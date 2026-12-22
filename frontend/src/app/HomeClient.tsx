@@ -67,10 +67,40 @@ export default function HomeClient({
   const [currentUser, setCurrentUser] = useState<{ id: string; email?: string } | null>(initialUser || null);
   const [todaySchedules, setTodaySchedules] = useState<TodayScheduleItem[]>(initialTodaySchedules || []);
   const [trackLoading, setTrackLoading] = useState(false);
+  const [trackDayOffset, setTrackDayOffset] = useState<0 | 1 | 2>(0);
   const [trackPickupId, setTrackPickupId] = useState('');
   const [trackDestinationId, setTrackDestinationId] = useState('');
   const [heroTab, setHeroTab] = useState<'book' | 'track'>(initialTab);
   const currentUserRef = useRef<{ id: string; email?: string } | null>(initialUser || null);
+
+  const trackDays = useMemo(() => {
+    const baseStr =
+      initialTodayDate ||
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+    const [y, m, d] = baseStr.split('-').map(Number);
+    const makeDay = (offset: 0 | 1 | 2, label: string, emptyLabel: string) => {
+      const utc = new Date(Date.UTC(y, m - 1, d + offset));
+      const dateStr = `${utc.getUTCFullYear()}-${String(utc.getUTCMonth() + 1).padStart(2, '0')}-${String(utc.getUTCDate()).padStart(2, '0')}`;
+      const shortDate = utc.toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        timeZone: 'UTC',
+      });
+      return { offset, label, emptyLabel, dateStr, shortDate };
+    };
+    return [
+      makeDay(0, 'Today', 'Today'),
+      makeDay(1, 'Tomorrow', 'Tomorrow'),
+      makeDay(2, 'Day After', 'Day After Tomorrow'),
+    ];
+  }, [initialTodayDate]);
+
+  const selectedTrackDay = trackDays[trackDayOffset] || trackDays[0];
 
   const sortedVehicles = useMemo(() => {
     return [...(vehicles || [])].sort((a, b) =>
@@ -83,6 +113,47 @@ export default function HomeClient({
     return sortSchedulesByRealtime(todaySchedules, nowMs);
   }, [todaySchedules, nowMs]);
 
+  const getScheduleIstDateStr = (departureTime: string): string => {
+    const dt = new Date(departureTime);
+    if (isNaN(dt.getTime())) return trackDays[0].dateStr;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(dt);
+  };
+
+  const schedulesByDay = useMemo(() => {
+    const buckets: Record<0 | 1 | 2, TodayScheduleItem[]> = { 0: [], 1: [], 2: [] };
+    const todayStr = trackDays[0].dateStr;
+    const tomorrowStr = trackDays[1].dateStr;
+    const dayAfterStr = trackDays[2].dateStr;
+
+    for (const schedule of orderedTodaySchedules) {
+      const schedDate = getScheduleIstDateStr(schedule.departure_time);
+      const isActiveAnywhere =
+        schedule.status === 'in_transit' ||
+        schedule.status === 'boarding' ||
+        schedule.status === 'paused';
+
+      if (schedDate === tomorrowStr) {
+        buckets[1].push(schedule);
+      } else if (schedDate === dayAfterStr) {
+        buckets[2].push(schedule);
+      } else if (schedDate === todayStr || isActiveAnywhere) {
+        buckets[0].push(schedule);
+      }
+    }
+    return buckets;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderedTodaySchedules, trackDays]);
+
+  const activeDaySchedules = useMemo(
+    () => schedulesByDay[trackDayOffset] || [],
+    [schedulesByDay, trackDayOffset]
+  );
+
   const locationNameById = useMemo(() => {
     const map = new Map<string, string>();
     (locations || []).forEach((loc) => {
@@ -94,12 +165,12 @@ export default function HomeClient({
   const hasTrackFilter = Boolean(trackPickupId || trackDestinationId);
 
   const filteredTodaySchedules = useMemo(() => {
-    if (!trackPickupId && !trackDestinationId) return orderedTodaySchedules;
+    if (!trackPickupId && !trackDestinationId) return activeDaySchedules;
 
     const pickupName = trackPickupId ? locationNameById.get(trackPickupId) || '' : '';
     const destName = trackDestinationId ? locationNameById.get(trackDestinationId) || '' : '';
 
-    return orderedTodaySchedules.filter((schedule) => {
+    return activeDaySchedules.filter((schedule) => {
       const origin = schedule.routes?.origin;
       const dest = schedule.routes?.destination;
       const stops = [...(schedule.routes?.route_stops || [])].sort(
@@ -149,7 +220,7 @@ export default function HomeClient({
       }
       return destOrder !== -1;
     });
-  }, [orderedTodaySchedules, trackPickupId, trackDestinationId, locationNameById]);
+  }, [activeDaySchedules, trackPickupId, trackDestinationId, locationNameById]);
 
   const switchHeroTab = (tab: 'book' | 'track') => {
     setHeroTab(tab);
@@ -731,10 +802,10 @@ export default function HomeClient({
                       <div>
                         <h3 className="text-lg font-bold text-[#00342b] flex items-center gap-2">
                           <span className="material-symbols-outlined text-[#006493] text-[20px]">radar</span>
-                          Today&apos;s Active Runs
+                          Active &amp; Upcoming Runs
                         </h3>
                         <p className="text-xs text-[#3f4945]">
-                          Track any daily departure in real-time without needing a booking.
+                          Track today&apos;s buses live or view schedules for tomorrow and day after tomorrow.
                         </p>
                       </div>
                       <button
@@ -742,13 +813,50 @@ export default function HomeClient({
                         onClick={refreshTodaySchedules}
                         disabled={trackLoading}
                         className="text-xs text-[#006493] hover:underline font-semibold flex items-center gap-1 px-2 py-1 rounded hover:bg-black/5 transition"
-                        title="Refresh active runs"
+                        title="Refresh schedules"
                       >
                         <span className={`material-symbols-outlined text-[16px] ${trackLoading ? 'animate-spin' : ''}`}>
                           refresh
                         </span>
                         <span>Refresh</span>
                       </button>
+                    </div>
+
+                    {/* 3-day switcher: Today / Tomorrow / Day After */}
+                    <div
+                      className="grid grid-cols-3 gap-1.5 bg-[#f2f4f5] p-1 rounded-xl border border-[#bfc9c4]/30"
+                      role="tablist"
+                      aria-label="Select schedule day"
+                    >
+                      {trackDays.map((day) => {
+                        const isActive = trackDayOffset === day.offset;
+                        const count = schedulesByDay[day.offset]?.length ?? 0;
+                        return (
+                          <button
+                            key={day.dateStr}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => setTrackDayOffset(day.offset)}
+                            className={`px-2 py-2 rounded-lg text-center transition-all flex flex-col items-center justify-center gap-0.5 ${
+                              isActive
+                                ? 'bg-[#00342b] text-white shadow-sm'
+                                : 'text-[#3f4945] hover:bg-white/70'
+                            }`}
+                          >
+                            <span className="text-[11px] sm:text-xs font-bold leading-tight whitespace-nowrap">
+                              {day.label}
+                            </span>
+                            <span
+                              className={`text-[10px] font-semibold leading-tight ${
+                                isActive ? 'text-[#7ee3ff]' : 'text-[#707975]'
+                              }`}
+                            >
+                              {day.shortDate} • {count}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {/* Search active buses by pickup and destination */}
@@ -803,12 +911,14 @@ export default function HomeClient({
                     {trackLoading ? (
                       <div className="p-8 flex flex-col items-center justify-center text-center">
                         <div className="w-8 h-8 border-3 border-[#006493]/20 border-t-[#006493] rounded-full animate-spin mb-3" />
-                        <p className="text-xs font-bold text-[#00342b]">Fetching today&apos;s departures...</p>
+                        <p className="text-xs font-bold text-[#00342b]">Fetching schedules...</p>
                       </div>
-                    ) : orderedTodaySchedules.length === 0 ? (
+                    ) : activeDaySchedules.length === 0 ? (
                       <div className="p-8 bg-[#f8fafb] rounded-2xl border border-[#e1e3e4] text-center space-y-3">
                         <span className="material-symbols-outlined text-4xl text-gray-400">directions_bus</span>
-                        <h4 className="font-bold text-[#00342b] text-base">No Runs Scheduled for Today Yet</h4>
+                        <h4 className="font-bold text-[#00342b] text-base">
+                          No Runs Scheduled for {selectedTrackDay.emptyLabel} Yet
+                        </h4>
                         <p className="text-xs text-[#3f4945] max-w-sm mx-auto leading-relaxed">
                           Operators configure rolling daily departures. Please check back shortly or search upcoming dates.
                         </p>
@@ -823,9 +933,9 @@ export default function HomeClient({
                     ) : filteredTodaySchedules.length === 0 ? (
                       <div className="p-6 bg-[#f8fafb] rounded-2xl border border-[#e1e3e4] text-center space-y-2.5">
                         <span className="material-symbols-outlined text-3xl text-gray-400">search_off</span>
-                        <h4 className="font-bold text-[#00342b] text-sm">No Active Buses Match This Route</h4>
+                        <h4 className="font-bold text-[#00342b] text-sm">No Buses Match This Route</h4>
                         <p className="text-xs text-[#3f4945] max-w-xs mx-auto leading-relaxed">
-                          Try a different pickup or destination, or view all active runs for today.
+                          Try a different pickup or destination, or view all runs for {selectedTrackDay.emptyLabel.toLowerCase()}.
                         </p>
                         <button
                           type="button"

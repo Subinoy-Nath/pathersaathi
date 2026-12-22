@@ -6,27 +6,33 @@ import { createClient } from '@/utils/supabase/client'
 import {
   upsertVehicle,
   upsertRoute,
+  deleteRoute,
+  addLocation,
   upsertSchedule,
   upsertRouteStops,
   createRecurringScheduleTemplate,
   toggleTemplateStatus,
   deleteRecurringScheduleTemplate,
+  deleteAllRecurringTemplates,
   pauseScheduleRun,
   resumeScheduleRun,
   triggerRollingSchedules,
   deleteScheduleRun,
+  clearAllScheduledRuns,
   assignDriverToSchedule,
   assignDriverToTemplate,
   assignDriverToVehicle,
   addDriverAccount,
-  toggleVehicleSeatBooking
+  toggleVehicleSeatBooking,
+  uploadVehicleGalleryPhoto,
+  cleanupUploadedVehiclePhotos
 } from './actions'
-import Image from 'next/image'
 import Link from 'next/link'
-import { resolveStaticImage } from '@/lib/staticAssets'
+import { getVehicleImages } from '@/lib/vehicleImages'
 import SeatLayoutEditor from '@/components/operator/SeatLayoutEditor'
 import EditVehicleModal from '@/components/operator/EditVehicleModal'
-import VehiclePhotoUploadField from '@/components/operator/VehiclePhotoUploadField'
+import VehiclePhotoUploadField, { type VehiclePhotoItem } from '@/components/operator/VehiclePhotoUploadField'
+import OperatorVehicleImageSlider from '@/components/operator/OperatorVehicleImageSlider'
 
 export type DriverUser = {
   id: string
@@ -113,6 +119,8 @@ export default function FleetClient({
   const [showRouteForm, setShowRouteForm] = useState(false)
   const [showSingleScheduleForm, setShowSingleScheduleForm] = useState(false)
   const [showTemplateModal, setShowTemplateModal] = useState(false)
+  const [deleteAllModalMode, setDeleteAllModalMode] = useState<'runs' | 'templates' | null>(null)
+  const [deleteAllIncludeRelated, setDeleteAllIncludeRelated] = useState(false)
 
   // ── Intermediate stops state ──────────────────────────────────────────────
   // Stops being built in the "Add Route" form
@@ -122,6 +130,25 @@ export default function FleetClient({
   // Which owned-route card has its stop editor open, and its current working stops
   const [editStopsRouteId, setEditStopsRouteId] = useState<string | null>(null)
   const [editingStops, setEditingStops] = useState<StopEntry[]>([])
+  const [routeToDelete, setRouteToDelete] = useState<{ id: string; label: string } | null>(null)
+  const [showAddLocationModal, setShowAddLocationModal] = useState(false)
+  const [newLocationName, setNewLocationName] = useState('')
+  const [newLocationDesc, setNewLocationDesc] = useState('')
+  const [addLocationError, setAddLocationError] = useState<string | null>(null)
+  const [extraLocations, setExtraLocations] = useState<Array<{ id: string; name: string; description?: string | null }>>([])
+
+  const availableLocations = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; description?: string | null }>()
+    for (const loc of locations || []) {
+      map.set(loc.id, loc)
+    }
+    for (const loc of extraLocations) {
+      map.set(loc.id, loc)
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
+    )
+  }, [locations, extraLocations])
   // ──────────────────────────────────────────────────────────────────────────
 
   // Pause run modal state
@@ -136,8 +163,6 @@ export default function FleetClient({
   const [selectedDays, setSelectedDays] = useState<number[]>([1, 2, 3, 4, 5, 6, 0])
   const [templateVehicleId, setTemplateVehicleId] = useState('')
   const [templateRouteId, setTemplateRouteId] = useState('')
-  const [templateDepTime, setTemplateDepTime] = useState('07:30')
-  const [templateDurationMins, setTemplateDurationMins] = useState(120)
   const [templateBaseFare, setTemplateBaseFare] = useState(120)
   const [templateTotalSeats, setTemplateTotalSeats] = useState(32)
   const [templateDriverId, setTemplateDriverId] = useState('')
@@ -175,11 +200,12 @@ export default function FleetClient({
   }
 
   const [loading, setLoading] = useState(false)
-  const [result, setResult] = useState<{ success?: boolean; error?: string } | null>(null)
+  const [result, setResult] = useState<{ success?: boolean; error?: string; message?: string } | null>(null)
   const [togglingSeatBookingId, setTogglingSeatBookingId] = useState<string | null>(null)
   const [seatBookingOverrides, setSeatBookingOverrides] = useState<Record<string, boolean>>({})
-  const [addBusPhotoFile, setAddBusPhotoFile] = useState<File | null>(null)
+  const [addBusPhotoItems, setAddBusPhotoItems] = useState<VehiclePhotoItem[]>([])
   const [addBusPhotoError, setAddBusPhotoError] = useState<string | null>(null)
+  const [addBusPhotoKey, setAddBusPhotoKey] = useState(0)
 
   useEffect(() => {
     const supabase = createClient()
@@ -232,6 +258,58 @@ export default function FleetClient({
   type StationTime = { name: string; stop_order: number; time: string }
   const [singleSchedRouteId, setSingleSchedRouteId] = useState('')
   const [stationTimes, setStationTimes] = useState<StationTime[]>([])
+  const [templateStationTimes, setTemplateStationTimes] = useState<StationTime[]>([])
+
+  const buildStationTimesForRoute = (routeId: string, originTime = ''): StationTime[] => {
+    const route = allRoutes.find((r) => r.id === routeId)
+    if (!route) return []
+    const stops: RouteStopItem[] = ((route.route_stops as RouteStopItem[]) || []).sort(
+      (a, b) => (a.stop_order ?? 0) - (b.stop_order ?? 0)
+    )
+    return [
+      { name: route.origin?.name || 'Origin', stop_order: 0, time: originTime },
+      ...stops.map((s, i: number) => ({
+        name: s.locations?.name || s.custom_name || `Stop ${i + 1}`,
+        stop_order: i + 1,
+        time: '',
+      })),
+      { name: route.destination?.name || 'Destination', stop_order: stops.length + 1, time: '' },
+    ]
+  }
+
+  const computeDurationMinutes = (originTime: string, destTime: string): number | null => {
+    if (!/^\d{1,2}:\d{2}$/.test(originTime) || !/^\d{1,2}:\d{2}$/.test(destTime)) return null
+    const [oh, om] = originTime.split(':').map(Number)
+    const [dh, dm] = destTime.split(':').map(Number)
+    if (oh > 23 || om > 59 || dh > 23 || dm > 59) return null
+    let diff = (dh * 60 + dm) - (oh * 60 + om)
+    if (diff <= 0) diff += 24 * 60
+    return diff
+  }
+
+  const handleTemplateRouteChange = (routeId: string) => {
+    setTemplateRouteId(routeId)
+    setTemplateStationTimes(buildStationTimesForRoute(routeId))
+  }
+
+  const handleTemplateStationTimeChange = (idx: number, nextTime: string) => {
+    setTemplateStationTimes((prev) =>
+      prev.map((s, i) => (i === idx ? { ...s, time: nextTime } : s))
+    )
+  }
+
+  const openTemplateModal = () => {
+    setShowTemplateModal(true)
+    if (sortedVehicles.length > 0 && !templateVehicleId) {
+      setTemplateVehicleId(sortedVehicles[0].id)
+      setTemplateTotalSeats(sortedVehicles[0].capacity_seats)
+    }
+    const targetRouteId = templateRouteId || (allRoutes.length > 0 ? allRoutes[0].id : '')
+    if (targetRouteId) {
+      if (!templateRouteId) setTemplateRouteId(targetRouteId)
+      setTemplateStationTimes(buildStationTimesForRoute(targetRouteId))
+    }
+  }
 
   // Handlers
   const handleVehicleSubmit = async (formData: FormData) => {
@@ -241,21 +319,43 @@ export default function FleetClient({
     }
     setLoading(true)
     setResult(null)
-    if (addBusPhotoFile) {
-      formData.set('photo', addBusPhotoFile)
-    } else {
-      formData.delete('photo')
-    }
+    const uploadedUrls: string[] = []
     try {
+      for (const item of addBusPhotoItems) {
+        if (item.kind === 'new' && item.file) {
+          const uploadData = new FormData()
+          uploadData.set('photo', item.file)
+          const uploadRes = await uploadVehicleGalleryPhoto(uploadData)
+          if (!uploadRes.success || !uploadRes.publicUrl) {
+            if (uploadedUrls.length > 0) {
+              await cleanupUploadedVehiclePhotos(uploadedUrls)
+            }
+            setResult({ error: uploadRes.error || `Failed to upload "${item.file.name}".` })
+            setLoading(false)
+            return
+          }
+          uploadedUrls.push(uploadRes.publicUrl)
+        }
+      }
+
+      formData.delete('photo')
+      formData.set('image_urls', JSON.stringify(uploadedUrls))
+
       const res = await upsertVehicle(formData)
       setResult(res)
       if (res.success) {
         setShowVehicleForm(false)
-        setAddBusPhotoFile(null)
+        setAddBusPhotoItems([])
         setAddBusPhotoError(null)
+        setAddBusPhotoKey((k) => k + 1)
         router.refresh()
+      } else if (uploadedUrls.length > 0) {
+        await cleanupUploadedVehiclePhotos(uploadedUrls)
       }
     } catch {
+      if (uploadedUrls.length > 0) {
+        await cleanupUploadedVehiclePhotos(uploadedUrls).catch(() => {})
+      }
       setResult({ error: 'An unexpected error occurred.' })
     }
     setLoading(false)
@@ -297,15 +397,43 @@ export default function FleetClient({
     setResult(null)
     try {
       const res = await upsertRoute(formData)
-      setResult(res)
-      if (res.success) {
-        // If the new route has stops, save them too.
-        // The newly created route id isn't returned here, so stops for new routes
-        // are saved inline in the form via handleSaveNewRouteWithStops instead.
-        setShowRouteForm(false)
-        setNewRouteStops([])
-        router.refresh()
+      if (!res.success) {
+        setResult(res)
+        setLoading(false)
+        return
       }
+
+      const validStops = newRouteStops
+        .map((s) => ({
+          location_id: s.location_id || null,
+          custom_name: s.custom_name?.trim() || null,
+        }))
+        .filter((s) => Boolean(s.location_id || s.custom_name))
+
+      if (res.routeId && validStops.length > 0) {
+        const stopsRes = await upsertRouteStops(res.routeId, validStops)
+        if (!stopsRes.success) {
+          setShowRouteForm(false)
+          setNewRouteStops([])
+          router.refresh()
+          setResult({
+            error: `Route created, but failed to save stops: ${stopsRes.error || 'Please add them using Edit Stops.'}`,
+          })
+          setLoading(false)
+          return
+        }
+      }
+
+      setShowRouteForm(false)
+      setNewRouteStops([])
+      setResult({
+        success: true,
+        message:
+          validStops.length > 0
+            ? `Route created with ${validStops.length} stop${validStops.length === 1 ? '' : 's'}.`
+            : 'Route created successfully.',
+      })
+      router.refresh()
     } catch {
       setResult({ error: 'An unexpected error occurred.' })
     }
@@ -313,6 +441,69 @@ export default function FleetClient({
   }
 
   // Save stops for an existing owned route
+  const handleAddLocationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setAddLocationError(null)
+    const trimmedName = newLocationName.trim()
+    if (trimmedName.length < 2) {
+      setAddLocationError('Destination name must be at least 2 characters.')
+      return
+    }
+    setLoading(true)
+    try {
+      const formData = new FormData()
+      formData.set('name', trimmedName)
+      formData.set('description', newLocationDesc.trim())
+      const res = await addLocation(formData)
+      if (res.success && res.location) {
+        const added = res.location
+        setExtraLocations((prev) => [...prev.filter((l) => l.id !== added.id), added])
+        setNewLocationName('')
+        setNewLocationDesc('')
+        setShowAddLocationModal(false)
+        setResult({ success: true, message: res.message })
+        router.refresh()
+      } else {
+        setAddLocationError(res.error || 'Failed to add destination.')
+      }
+    } catch {
+      setAddLocationError('Failed to add destination. Please try again.')
+    }
+    setLoading(false)
+  }
+
+  const handleConfirmDeleteRoute = async () => {
+    if (!routeToDelete) return
+    setLoading(true)
+    setResult(null)
+    try {
+      const res = await deleteRoute(routeToDelete.id)
+      setResult(res)
+      if (res.success) {
+        if (editStopsRouteId === routeToDelete.id) {
+          setEditStopsRouteId(null)
+          setEditingStops([])
+        }
+        if (templateRouteId === routeToDelete.id) {
+          setTemplateRouteId('')
+          setTemplateStationTimes([])
+        }
+        if (singleSchedRouteId === routeToDelete.id) {
+          setSingleSchedRouteId('')
+          setStationTimes([])
+        }
+        setRouteToDelete(null)
+        router.refresh()
+      } else {
+        setRouteToDelete(null)
+      }
+    } catch {
+      setResult({ error: 'Failed to delete route.' })
+      setRouteToDelete(null)
+    }
+    setLoading(false)
+  }
+
   const handleSaveEditingStops = async () => {
     if (!editStopsRouteId) return
     setLoading(true)
@@ -353,6 +544,16 @@ export default function FleetClient({
       setResult({ error: 'Please select at least one day of the week.' })
       return
     }
+    if (templateStationTimes.length < 2 || templateStationTimes.some((s) => !s.time)) {
+      setResult({ error: 'Please enter arrival times for all stations including origin and destination.' })
+      return
+    }
+
+    const originTime = templateStationTimes[0].time
+    const destTime = templateStationTimes[templateStationTimes.length - 1].time
+    const route = allRoutes.find((r) => r.id === templateRouteId)
+    const derivedDuration =
+      computeDurationMinutes(originTime, destTime) ?? route?.estimated_duration_mins ?? 120
 
     setLoading(true)
     setResult(null)
@@ -360,11 +561,12 @@ export default function FleetClient({
       const formData = new FormData()
       formData.set('vehicle_id', templateVehicleId)
       formData.set('route_id', templateRouteId)
-      formData.set('departure_time', templateDepTime)
-      formData.set('estimated_duration_mins', String(templateDurationMins))
+      formData.set('departure_time', originTime)
+      formData.set('estimated_duration_mins', String(derivedDuration))
       formData.set('base_fare', String(templateBaseFare))
       formData.set('total_seats', String(templateTotalSeats))
       formData.set('days_of_week', JSON.stringify(selectedDays))
+      formData.set('station_times', JSON.stringify(templateStationTimes))
       if (templateDriverId) {
         formData.set('default_driver_id', templateDriverId)
       }
@@ -374,6 +576,7 @@ export default function FleetClient({
       if (res.success) {
         setShowTemplateModal(false)
         setTemplateDriverId('')
+        setTemplateStationTimes([])
         router.refresh()
       }
     } catch {
@@ -579,20 +782,44 @@ export default function FleetClient({
     setLoading(false)
   }
 
+  const handleOpenDeleteAllModal = (mode: 'runs' | 'templates') => {
+    setDeleteAllIncludeRelated(false)
+    setDeleteAllModalMode(mode)
+  }
+
+  const handleConfirmDeleteAll = async () => {
+    if (!deleteAllModalMode) return
+    setLoading(true)
+    setResult(null)
+    try {
+      const res =
+        deleteAllModalMode === 'runs'
+          ? await clearAllScheduledRuns(deleteAllIncludeRelated && templates.length > 0)
+          : deleteAllIncludeRelated && schedules.length > 0
+          ? await clearAllScheduledRuns(true)
+          : await deleteAllRecurringTemplates()
+
+      setResult(res)
+      if (res.success) {
+        setDeleteAllModalMode(null)
+        setDeleteAllIncludeRelated(false)
+        setSchedulePage(1)
+        router.refresh()
+      }
+    } catch {
+      setResult({
+        error:
+          deleteAllModalMode === 'runs'
+            ? 'Failed to delete all scheduled runs.'
+            : 'Failed to delete all recurring templates.',
+      })
+    }
+    setLoading(false)
+  }
+
   const handleSingleSchedRouteChange = (routeId: string) => {
     setSingleSchedRouteId(routeId)
-    const route = allRoutes.find((r) => r.id === routeId)
-    if (!route) { setStationTimes([]); return }
-    const stops: RouteStopItem[] = ((route.route_stops as RouteStopItem[]) || []).sort((a, b) => (a.stop_order ?? 0) - (b.stop_order ?? 0))
-    setStationTimes([
-      { name: route.origin?.name || 'Origin', stop_order: 0, time: '' },
-      ...stops.map((s, i: number) => ({
-        name: s.locations?.name || s.custom_name || `Stop ${i + 1}`,
-        stop_order: i + 1,
-        time: '',
-      })),
-      { name: route.destination?.name || 'Destination', stop_order: stops.length + 1, time: '' },
-    ])
+    setStationTimes(buildStationTimesForRoute(routeId))
   }
 
   const toggleDay = (dayId: number) => {
@@ -607,7 +834,7 @@ export default function FleetClient({
       {result?.success && (
         <div className="p-4 bg-green-50 text-green-700 rounded-xl font-medium border border-green-200 flex items-center gap-2 shadow-sm animate-fadeIn">
           <span className="material-symbols-outlined">check_circle</span>
-          Operation completed successfully.
+          {result.message || 'Operation completed successfully.'}
         </div>
       )}
       {result?.error && (
@@ -670,32 +897,51 @@ export default function FleetClient({
 
           <div className="flex flex-wrap items-center gap-2.5">
             {scheduleSubTab === 'templates' ? (
-              <button
-                onClick={() => {
-                  setShowTemplateModal(true)
-                  if (sortedVehicles.length > 0 && !templateVehicleId) {
-                    setTemplateVehicleId(sortedVehicles[0].id)
-                    setTemplateTotalSeats(sortedVehicles[0].capacity_seats)
-                  }
-                  if (allRoutes.length > 0 && !templateRouteId) {
-                    setTemplateRouteId(allRoutes[0].id)
-                  }
-                }}
-                disabled={sortedVehicles.length === 0 || allRoutes.length === 0}
-                className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-bold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <span className="material-symbols-outlined text-[20px]">add_circle</span>
-                Add Recurring Template
-              </button>
+              <>
+                {templates.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDeleteAllModal('templates')}
+                    disabled={loading}
+                    className="bg-red-50 text-red-700 border border-red-200 px-4 py-2.5 rounded-xl font-bold hover:bg-red-100 hover:border-red-300 transition-all text-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="Delete all recurring schedule templates"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">delete_sweep</span>
+                    Delete All
+                  </button>
+                )}
+                <button
+                  onClick={openTemplateModal}
+                  disabled={sortedVehicles.length === 0 || allRoutes.length === 0}
+                  className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-bold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <span className="material-symbols-outlined text-[20px]">add_circle</span>
+                  Add Recurring Template
+                </button>
+              </>
             ) : (
-              <button
-                onClick={() => setShowSingleScheduleForm(!showSingleScheduleForm)}
-                disabled={vehicles.length === 0 || allRoutes.length === 0}
-                className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-bold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <span className="material-symbols-outlined text-[20px]">{showSingleScheduleForm ? 'close' : 'add'}</span>
-                {showSingleScheduleForm ? 'Cancel' : 'Add'}
-              </button>
+              <>
+                {schedules.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDeleteAllModal('runs')}
+                    disabled={loading}
+                    className="bg-red-50 text-red-700 border border-red-200 px-4 py-2.5 rounded-xl font-bold hover:bg-red-100 hover:border-red-300 transition-all text-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="Delete all scheduled departures for your fleet"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">delete_sweep</span>
+                    Delete All
+                  </button>
+                )}
+                <button
+                  onClick={() => setShowSingleScheduleForm(!showSingleScheduleForm)}
+                  disabled={vehicles.length === 0 || allRoutes.length === 0}
+                  className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-bold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <span className="material-symbols-outlined text-[20px]">{showSingleScheduleForm ? 'close' : 'add'}</span>
+                  {showSingleScheduleForm ? 'Cancel' : 'Add'}
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -735,16 +981,7 @@ export default function FleetClient({
                   Say goodbye to manual daily entries! Create a recurring template to automatically schedule daily departures for the next 14 days.
                 </p>
                 <button
-                  onClick={() => {
-                    setShowTemplateModal(true)
-                    if (sortedVehicles.length > 0 && !templateVehicleId) {
-                      setTemplateVehicleId(sortedVehicles[0].id)
-                      setTemplateTotalSeats(sortedVehicles[0].capacity_seats)
-                    }
-                    if (allRoutes.length > 0 && !templateRouteId) {
-                      setTemplateRouteId(allRoutes[0].id)
-                    }
-                  }}
+                  onClick={openTemplateModal}
                   disabled={sortedVehicles.length === 0 || allRoutes.length === 0}
                   className="mt-5 bg-[#00affe] text-white px-6 py-2.5 rounded-xl font-bold shadow-md hover:bg-[#009ae0] transition inline-flex items-center gap-2"
                 >
@@ -830,6 +1067,48 @@ export default function FleetClient({
                             })}
                           </div>
                         </div>
+
+                        {/* Station Arrival Times (if configured) */}
+                        {Array.isArray(t.station_times) && t.station_times.length > 0 && (
+                          <div className="bg-[#f8fafb] rounded-xl border border-[#bfc9c4]/25 divide-y divide-[#bfc9c4]/15 overflow-hidden">
+                            {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                            {t.station_times.map((st: any, idx: number) => {
+                              const isFirst = idx === 0
+                              const isLast = idx === t.station_times.length - 1
+                              return (
+                                <div key={idx} className="flex items-center gap-2 px-3 py-2 text-xs">
+                                  <span
+                                    className={`material-symbols-outlined text-[14px] shrink-0 ${
+                                      isFirst
+                                        ? 'text-[#00342b]'
+                                        : isLast
+                                        ? 'text-[#00affe]'
+                                        : 'text-[#9aa5a0]'
+                                    }`}
+                                  >
+                                    {isFirst
+                                      ? 'trip_origin'
+                                      : isLast
+                                      ? 'location_on'
+                                      : 'radio_button_unchecked'}
+                                  </span>
+                                  <span
+                                    className={`flex-1 truncate ${
+                                      isFirst || isLast
+                                        ? 'font-bold text-[#191c1d]'
+                                        : 'font-semibold text-[#3f4945]'
+                                    }`}
+                                  >
+                                    {st.name}
+                                  </span>
+                                  <span className="font-mono text-[11px] font-bold text-[#006493] bg-[#cae6ff]/60 px-2 py-0.5 rounded-full shrink-0">
+                                    {st.time}
+                                  </span>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
 
                         {/* Assigned Driver Badge & Selector */}
                         <div className="flex flex-wrap items-center justify-between text-xs py-2 px-3 bg-[#f8fafb] rounded-xl border border-[#bfc9c4]/20 gap-2">
@@ -1426,8 +1705,9 @@ export default function FleetClient({
               onClick={() => {
                 setShowVehicleForm(!showVehicleForm)
                 if (showVehicleForm) {
-                  setAddBusPhotoFile(null)
+                  setAddBusPhotoItems([])
                   setAddBusPhotoError(null)
+                  setAddBusPhotoKey((k) => k + 1)
                 }
                 if (showAddDriverForm) setShowAddDriverForm(false)
               }}
@@ -1521,10 +1801,11 @@ export default function FleetClient({
               </div>
               <div className="md:col-span-2">
                 <VehiclePhotoUploadField
+                  key={addBusPhotoKey}
                   altText="New bus preview"
                   disabled={loading}
-                  onFileChange={(file, error) => {
-                    setAddBusPhotoFile(file)
+                  onItemsChange={(items, error) => {
+                    setAddBusPhotoItems(items)
                     setAddBusPhotoError(error)
                   }}
                 />
@@ -1555,21 +1836,19 @@ export default function FleetClient({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {sortedVehicles.map((v) => (
+            {sortedVehicles.map((v) => {
+              const vehicleImages = getVehicleImages(v)
+              return (
               <div key={v.id} className="glass-card p-5 rounded-xl border border-white/40 flex flex-col gap-4 group hover:-translate-y-1 transition-transform duration-300">
-                <div className="w-full h-40 rounded-lg bg-[#e6e8e9] overflow-hidden relative flex items-center justify-center text-[#3f4945]">
-                  {v.image_url ? (
-                    <Image
-                      src={resolveStaticImage(v.image_url) || v.image_url}
-                      alt={v.name}
-                      fill
-                      sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
-                      className="object-contain p-2 group-hover:scale-105 transition-transform duration-500"
-                    />
-                  ) : (
-                    <span className="material-symbols-outlined text-5xl">directions_bus</span>
-                  )}
-                </div>
+                <OperatorVehicleImageSlider
+                  name={v.name}
+                  registrationNumber={v.registration_number}
+                  seats={v.capacity_seats}
+                  features={v.features}
+                  images={vehicleImages}
+                  heightClassName="h-40"
+                  sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+                />
                 <div className="space-y-1">
                   <h3 className="font-bold text-xl text-[#00342b]">{v.name}</h3>
                   <div className="flex items-center gap-2 text-[#3f4945]">
@@ -1691,7 +1970,8 @@ export default function FleetClient({
                   </div>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </section>
@@ -1700,16 +1980,32 @@ export default function FleetClient({
       {/* ROUTES TAB */}
       {/* ========================================================================= */}
       <section className={`space-y-6 ${activeTab === 'routes' ? 'block' : 'hidden'}`}>
-        <div className="flex justify-between items-center bg-white p-6 rounded-2xl border border-[#bfc9c4]/20 shadow-sm">
-          <h2 className="text-xl font-bold text-[#00342b]">Your Routes</h2>
+        <div className="flex flex-wrap justify-between items-center gap-3 bg-white p-6 rounded-2xl border border-[#bfc9c4]/20 shadow-sm">
+          <div>
+            <h2 className="text-xl font-bold text-[#00342b]">Your Routes</h2>
+            <p className="text-xs text-[#707975] mt-0.5">{availableLocations.length} destinations available for routes &amp; search</p>
+          </div>
           {isVerified ? (
-            <button
-              onClick={() => setShowRouteForm(!showRouteForm)}
-              className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-semibold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1"
-            >
-              <span className="material-symbols-outlined text-[20px]">{showRouteForm ? 'close' : 'add'}</span>
-              {showRouteForm ? 'Cancel' : 'Add Route'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAddLocationError(null)
+                  setShowAddLocationModal(true)
+                }}
+                className="bg-[#f0f9f6] text-[#00342b] border border-[#004d40]/25 px-4 py-2.5 rounded-xl font-semibold hover:bg-[#e2f1ec] transition-all text-sm flex items-center gap-1.5"
+              >
+                <span className="material-symbols-outlined text-[19px]">add_location_alt</span>
+                Add Destination
+              </button>
+              <button
+                onClick={() => setShowRouteForm(!showRouteForm)}
+                className="bg-gradient-to-r from-[#004d40] to-[#00affe] text-white px-5 py-2.5 rounded-xl font-semibold hover:shadow-lg hover:scale-105 transition-all text-sm flex items-center gap-1"
+              >
+                <span className="material-symbols-outlined text-[20px]">{showRouteForm ? 'close' : 'add'}</span>
+                {showRouteForm ? 'Cancel' : 'Add Route'}
+              </button>
+            </div>
           ) : (
             <span className="text-xs font-bold text-yellow-700 bg-yellow-100 px-3 py-1.5 rounded-full border border-yellow-200 flex items-center gap-1">
               <span className="material-symbols-outlined text-[16px]">warning</span>
@@ -1723,19 +2019,45 @@ export default function FleetClient({
             <h3 className="font-bold text-lg text-[#00342b]">New Route</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div>
-                <label className="block text-sm font-semibold text-[#3f4945] mb-2">Origin *</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-sm font-semibold text-[#3f4945]">Origin *</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddLocationError(null)
+                      setShowAddLocationModal(true)
+                    }}
+                    className="text-xs font-bold text-[#006493] hover:underline flex items-center gap-0.5"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">add</span>
+                    New location
+                  </button>
+                </div>
                 <select name="origin_id" required className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all text-[#191c1d]">
                   <option value="">Select Origin</option>
-                  {locations.map(loc => (
+                  {availableLocations.map(loc => (
                     <option key={loc.id} value={loc.id}>{loc.name}</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-semibold text-[#3f4945] mb-2">Destination *</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-sm font-semibold text-[#3f4945]">Destination *</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddLocationError(null)
+                      setShowAddLocationModal(true)
+                    }}
+                    className="text-xs font-bold text-[#006493] hover:underline flex items-center gap-0.5"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">add</span>
+                    New destination
+                  </button>
+                </div>
                 <select name="destination_id" required className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all text-[#191c1d]">
                   <option value="">Select Destination</option>
-                  {locations.map(loc => (
+                  {availableLocations.map(loc => (
                     <option key={loc.id} value={loc.id}>{loc.name}</option>
                   ))}
                 </select>
@@ -1759,7 +2081,7 @@ export default function FleetClient({
               <div className="flex items-center justify-between">
                 <label className="text-sm font-bold text-[#3f4945]">
                   Intermediate Stops
-                  <span className="ml-2 text-xs font-normal text-[#707975]">(optional — added after route is created)</span>
+                  <span className="ml-2 text-xs font-normal text-[#707975]">(optional — saved with the route)</span>
                 </label>
                 <button
                   type="button"
@@ -1780,7 +2102,7 @@ export default function FleetClient({
                         value={stop.location_id || ''}
                         onChange={e => {
                           const locId = e.target.value
-                          const locName = locations.find(l => l.id === locId)?.name || ''
+                          const locName = availableLocations.find(l => l.id === locId)?.name || ''
                           setNewRouteStops(prev => prev.map((s, i) =>
                             i === idx ? { location_id: locId || null, custom_name: locId ? locName : s.custom_name } : s
                           ))
@@ -1788,7 +2110,7 @@ export default function FleetClient({
                         className="flex-1 border border-[#bfc9c4] bg-white rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[#00affe]/40 focus:border-[#00affe] text-[#191c1d]"
                       >
                         <option value="">— Pick from locations —</option>
-                        {locations.map(loc => (
+                        {availableLocations.map(loc => (
                           <option key={loc.id} value={loc.id}>{loc.name}</option>
                         ))}
                       </select>
@@ -1883,6 +2205,21 @@ export default function FleetClient({
                           </span>
                           {isEditingThisRoute ? 'Cancel' : `Stops (${stops.length})`}
                         </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() =>
+                            setRouteToDelete({
+                              id: r.id,
+                              label: `${r.origin?.name || 'Origin'} → ${r.destination?.name || 'Destination'}`,
+                            })
+                          }
+                          aria-label={`Delete route ${r.origin?.name || ''} to ${r.destination?.name || ''}`}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all border bg-red-50 text-red-700 border-red-200 hover:bg-red-100 hover:border-red-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">delete</span>
+                          Delete
+                        </button>
                       </div>
                     </div>
 
@@ -1946,7 +2283,7 @@ export default function FleetClient({
                                 value={stop.location_id || ''}
                                 onChange={e => {
                                   const locId = e.target.value
-                                  const locName = locations.find(l => l.id === locId)?.name || ''
+                                  const locName = availableLocations.find(l => l.id === locId)?.name || ''
                                   setEditingStops(prev => prev.map((s, i) =>
                                     i === idx ? { location_id: locId || null, custom_name: locId ? locName : s.custom_name } : s
                                   ))
@@ -1954,14 +2291,14 @@ export default function FleetClient({
                                 className="flex-1 border border-[#bfc9c4] bg-white rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[#00affe]/40 focus:border-[#00affe] text-[#191c1d]"
                               >
                                 <option value="">— Pick from locations —</option>
-                                {locations.map(loc => (
+                                {availableLocations.map(loc => (
                                   <option key={loc.id} value={loc.id}>{loc.name}</option>
                                 ))}
                               </select>
                               <span className="text-[#bfc9c4] text-xs font-semibold shrink-0">or</span>
                               <input
                                 type="text"
-                                value={stop.location_id ? (locations.find(l => l.id === stop.location_id)?.name || stop.custom_name) : stop.custom_name}
+                                value={stop.location_id ? (availableLocations.find(l => l.id === stop.location_id)?.name || stop.custom_name) : stop.custom_name}
                                 onChange={e => setEditingStops(prev => prev.map((s, i) =>
                                   i === idx ? { location_id: null, custom_name: e.target.value } : s
                                 ))}
@@ -2144,13 +2481,7 @@ export default function FleetClient({
                   <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">2. Route *</label>
                   <select
                     value={templateRouteId}
-                    onChange={(e) => {
-                      setTemplateRouteId(e.target.value)
-                      const r = allRoutes.find(rt => rt.id === e.target.value)
-                      if (r?.estimated_duration_mins) {
-                        setTemplateDurationMins(r.estimated_duration_mins)
-                      }
-                    }}
+                    onChange={(e) => handleTemplateRouteChange(e.target.value)}
                     required
                     className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 text-sm font-semibold text-[#191c1d]"
                   >
@@ -2160,39 +2491,75 @@ export default function FleetClient({
                     ))}
                   </select>
                 </div>
-
-                {/* Departure Time */}
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">3. Departure Time *</label>
-                  <input
-                    type="time"
-                    value={templateDepTime}
-                    onChange={(e) => setTemplateDepTime(e.target.value)}
-                    required
-                    className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 text-sm font-semibold text-[#191c1d]"
-                  />
-                </div>
-
-                {/* Duration */}
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">4. Estimated Duration (mins) *</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={templateDurationMins}
-                    onChange={(e) => setTemplateDurationMins(parseInt(e.target.value) || 0)}
-                    required
-                    className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 text-sm font-semibold text-[#191c1d]"
-                    placeholder="120"
-                  />
-                </div>
               </div>
+
+              {/* Per-station Arrival Times */}
+              {templateStationTimes.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="material-symbols-outlined text-[#00affe] text-[20px]">schedule</span>
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#00342b]">
+                      3. Station Arrival Times *
+                    </p>
+                  </div>
+                  <div className="bg-[#f8fafb] rounded-2xl border border-[#bfc9c4]/30 divide-y divide-[#bfc9c4]/20 overflow-hidden">
+                    {templateStationTimes.map((st, idx) => {
+                      const isOrigin = idx === 0
+                      const isDest = idx === templateStationTimes.length - 1
+                      return (
+                        <div key={idx} className="flex items-center gap-3 px-4 py-3">
+                          <span
+                            className={`material-symbols-outlined text-[18px] shrink-0 ${
+                              isOrigin
+                                ? 'text-[#00342b]'
+                                : isDest
+                                ? 'text-[#00affe]'
+                                : 'text-[#707975]'
+                            }`}
+                          >
+                            {isOrigin
+                              ? 'trip_origin'
+                              : isDest
+                              ? 'location_on'
+                              : 'radio_button_unchecked'}
+                          </span>
+                          <span
+                            className={`flex-1 text-sm font-semibold min-w-0 truncate ${
+                              isOrigin || isDest ? 'text-[#191c1d]' : 'text-[#3f4945]'
+                            }`}
+                          >
+                            {st.name}
+                            {isOrigin && (
+                              <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-[#00342b] bg-[#afefdd] px-2 py-0.5 rounded-full">
+                                Origin
+                              </span>
+                            )}
+                            {isDest && (
+                              <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-[#006493] bg-[#cae6ff] px-2 py-0.5 rounded-full">
+                                Destination
+                              </span>
+                            )}
+                          </span>
+                          <input
+                            type="time"
+                            required
+                            value={st.time}
+                            onChange={(e) => handleTemplateStationTimeChange(idx, e.target.value)}
+                            aria-label={`Arrival time at ${st.name}`}
+                            className="border border-[#bfc9c4] bg-white rounded-xl px-3 py-2 text-sm font-mono font-bold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all w-36 shrink-0"
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Operating Days Selector */}
               <div className="p-4 bg-[#f8fafb] rounded-2xl border border-[#bfc9c4]/30 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-[#00342b]">
-                    5. Operating Days of Week *
+                    4. Operating Days of Week *
                   </label>
                   <div className="flex gap-2">
                     <button
@@ -2246,7 +2613,7 @@ export default function FleetClient({
               {/* Base Fare & Total Seats */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">6. Base Fare (₹) *</label>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">5. Base Fare (₹) *</label>
                   <input
                     type="number"
                     step="0.01"
@@ -2259,7 +2626,7 @@ export default function FleetClient({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">7. Bookable Seats *</label>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">6. Bookable Seats *</label>
                   <input
                     type="number"
                     min={1}
@@ -2276,7 +2643,7 @@ export default function FleetClient({
               {/* Default Assigned Driver */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-[#3f4945] mb-2">
-                  8. Default Assigned Driver (Optional)
+                  7. Default Assigned Driver (Optional)
                 </label>
                 <select
                   value={templateDriverId}
@@ -2308,7 +2675,11 @@ export default function FleetClient({
                 </button>
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={
+                    loading ||
+                    templateStationTimes.length < 2 ||
+                    templateStationTimes.some((s) => !s.time)
+                  }
                   className="bg-gradient-to-r from-[#00342b] to-[#004d40] text-white px-8 py-3 rounded-xl font-bold hover:shadow-lg transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
                 >
                   <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
@@ -2436,6 +2807,295 @@ export default function FleetClient({
                   {loading ? 'Pausing...' : 'Confirm Pause & Broadcast'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteAllModalMode && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-all-schedules-title"
+        >
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 md:p-8 shadow-2xl border border-white/60 space-y-5 my-8 animate-scaleUp">
+            <div className="flex items-start justify-between border-b border-[#bfc9c4]/20 pb-4">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-red-700 bg-red-100 border border-red-200 px-3 py-1 rounded-full inline-flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">warning</span>
+                  Bulk Delete
+                </span>
+                <h3 id="delete-all-schedules-title" className="text-2xl font-bold text-[#00342b] mt-2">
+                  {deleteAllModalMode === 'runs'
+                    ? 'Delete All Scheduled Departures?'
+                    : 'Delete All Recurring Templates?'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteAllModalMode(null)}
+                disabled={loading}
+                className="p-1.5 rounded-full hover:bg-gray-100 text-[#707975] hover:text-[#191c1d] transition disabled:opacity-50"
+                aria-label="Close confirmation dialog"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            <p className="text-sm text-[#3f4945] leading-relaxed">
+              {deleteAllModalMode === 'runs'
+                ? 'This will remove all active scheduled departures across your fleet and deactivate any active schedule broadcast alerts.'
+                : `This will remove all ${templates.length} recurring schedule template${templates.length === 1 ? '' : 's'} so no future runs will be auto-generated.`}
+            </p>
+
+            {deleteAllModalMode === 'runs' && templates.length > 0 && (
+              <label className="flex items-start gap-3 p-4 bg-red-50/70 rounded-2xl border border-red-200/80 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={deleteAllIncludeRelated}
+                  onChange={(e) => setDeleteAllIncludeRelated(e.target.checked)}
+                  disabled={loading}
+                  className="mt-0.5 w-4 h-4 text-red-600 rounded border-gray-300 focus:ring-red-500"
+                />
+                <div className="text-xs text-red-950 space-y-0.5">
+                  <div className="font-bold">
+                    Also delete all {templates.length} recurring template{templates.length === 1 ? '' : 's'}
+                  </div>
+                  <div className="text-red-800">
+                    If unchecked, active recurring templates will regenerate upcoming runs nightly.
+                  </div>
+                </div>
+              </label>
+            )}
+
+            {deleteAllModalMode === 'templates' && schedules.length > 0 && (
+              <label className="flex items-start gap-3 p-4 bg-red-50/70 rounded-2xl border border-red-200/80 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={deleteAllIncludeRelated}
+                  onChange={(e) => setDeleteAllIncludeRelated(e.target.checked)}
+                  disabled={loading}
+                  className="mt-0.5 w-4 h-4 text-red-600 rounded border-gray-300 focus:ring-red-500"
+                />
+                <div className="text-xs text-red-950 space-y-0.5">
+                  <div className="font-bold">
+                    Also delete all scheduled departures across your fleet
+                  </div>
+                  <div className="text-red-800">
+                    Clears already materialized departure runs and deactivates their active broadcasts.
+                  </div>
+                </div>
+              </label>
+            )}
+
+            <div className="flex justify-end gap-3 pt-4 border-t border-[#bfc9c4]/20">
+              <button
+                type="button"
+                onClick={() => setDeleteAllModalMode(null)}
+                disabled={loading}
+                className="px-6 py-2.5 rounded-xl border border-[#bfc9c4] text-sm font-semibold text-[#3f4945] hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteAll}
+                disabled={loading}
+                className="bg-red-600 hover:bg-red-700 text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                  {loading ? 'progress_activity' : 'delete_sweep'}
+                </span>
+                {loading ? 'Deleting...' : 'Delete All'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAddLocationModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-destination-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !loading) setShowAddLocationModal(false)
+          }}
+        >
+          <form
+            onSubmit={handleAddLocationSubmit}
+            className="bg-white rounded-3xl max-w-md w-full p-6 md:p-8 shadow-2xl border border-white/60 space-y-5 my-8 animate-scaleUp"
+          >
+            <div className="flex items-start justify-between border-b border-[#bfc9c4]/20 pb-4">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-[#004d40] bg-[#e2f1ec] border border-[#004d40]/20 px-3 py-1 rounded-full inline-flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">add_location_alt</span>
+                  New Destination
+                </span>
+                <h3 id="add-destination-title" className="text-xl font-bold text-[#00342b] mt-2">
+                  Add Destination / Location
+                </h3>
+                <p className="text-xs text-[#3f4945] mt-1">
+                  Immediately available in route builders and passenger search dropdowns.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddLocationModal(false)}
+                disabled={loading}
+                aria-label="Close add destination dialog"
+                className="p-1.5 rounded-full hover:bg-gray-100 text-[#707975] hover:text-[#191c1d] transition disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            {addLocationError && (
+              <div
+                role="alert"
+                className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-800 flex items-start gap-2"
+              >
+                <span className="material-symbols-outlined text-[16px] shrink-0">error</span>
+                <span>{addLocationError}</span>
+              </div>
+            )}
+
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="new-location-name" className="block text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                  Destination Name *
+                </label>
+                <input
+                  id="new-location-name"
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={100}
+                  value={newLocationName}
+                  onChange={(e) => setNewLocationName(e.target.value)}
+                  placeholder="e.g., Badarpur, Hailakandi, Guwahati"
+                  className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 text-sm font-semibold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="new-location-desc" className="block text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                  Landmark / Description (Optional)
+                </label>
+                <input
+                  id="new-location-desc"
+                  type="text"
+                  maxLength={200}
+                  value={newLocationDesc}
+                  onChange={(e) => setNewLocationDesc(e.target.value)}
+                  placeholder="e.g., Main Bus Stand / ISBT"
+                  className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 text-sm text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe]"
+                />
+              </div>
+
+              {availableLocations.length > 0 && (
+                <div className="pt-2 border-t border-[#bfc9c4]/20 space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#707975]">
+                    Existing Destinations ({availableLocations.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    {availableLocations.map((loc) => (
+                      <span
+                        key={loc.id}
+                        className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#f2f4f5] text-[#3f4945] border border-[#bfc9c4]/30"
+                      >
+                        {loc.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-3 pt-4 border-t border-[#bfc9c4]/20">
+              <button
+                type="button"
+                onClick={() => setShowAddLocationModal(false)}
+                disabled={loading}
+                className="px-5 py-2.5 rounded-xl border border-[#bfc9c4] text-sm font-semibold text-[#3f4945] hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={loading || newLocationName.trim().length < 2}
+                className="bg-[#00342b] hover:bg-[#065043] text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                  {loading ? 'progress_activity' : 'add_location_alt'}
+                </span>
+                {loading ? 'Adding...' : 'Add Destination'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {routeToDelete && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-route-title"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 md:p-8 shadow-2xl border border-white/60 space-y-5 my-8 animate-scaleUp">
+            <div className="flex items-start justify-between border-b border-[#bfc9c4]/20 pb-4">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-red-700 bg-red-100 border border-red-200 px-3 py-1 rounded-full inline-flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">warning</span>
+                  Delete Route
+                </span>
+                <h3 id="delete-route-title" className="text-xl font-bold text-[#00342b] mt-2">
+                  Delete this custom route?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRouteToDelete(null)}
+                disabled={loading}
+                aria-label="Close delete route dialog"
+                className="p-1.5 rounded-full hover:bg-gray-100 text-[#707975] hover:text-[#191c1d] transition disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            <div className="space-y-2 text-sm text-[#3f4945]">
+              <p className="font-bold text-[#00342b] bg-[#f2f4f5] px-3.5 py-2.5 rounded-xl">
+                {routeToDelete.label}
+              </p>
+              <p className="leading-relaxed">
+                This removes the route from your custom routes and deactivates any active broadcasts tied to it. Routes still used by active departures or recurring templates cannot be deleted until those schedules are removed.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-4 border-t border-[#bfc9c4]/20">
+              <button
+                type="button"
+                onClick={() => setRouteToDelete(null)}
+                disabled={loading}
+                className="px-5 py-2.5 rounded-xl border border-[#bfc9c4] text-sm font-semibold text-[#3f4945] hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteRoute}
+                disabled={loading}
+                className="bg-red-600 hover:bg-red-700 text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                  {loading ? 'progress_activity' : 'delete'}
+                </span>
+                {loading ? 'Deleting...' : 'Delete Route'}
+              </button>
             </div>
           </div>
         </div>

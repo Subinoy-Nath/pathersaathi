@@ -11,9 +11,11 @@ import BroadcastAlertBanner, { BroadcastNotificationItem } from "@/components/co
 import { DEFAULT_PLATFORM_SETTINGS, PlatformSettings } from "@/lib/platformSettingsShared";
 import { usePlatformSettings } from "@/hooks/usePlatformSettings";
 import { resolveStaticImage } from "@/lib/staticAssets";
+import { getVehicleImages } from "@/lib/vehicleImages";
 import { sortSchedulesByRealtime } from "@/lib/scheduleSorting";
 import SeatSelectionModal, { SeatModalSchedule } from "@/components/booking/SeatSelectionModal";
 import SearchableLocationSelect from "@/components/common/SearchableLocationSelect";
+import VehicleGalleryModal from "@/components/common/VehicleGalleryModal";
 import AdBanner from "@/components/common/AdBanner";
 import { formatSeatNumbers } from "@/lib/busSeatLayout";
 import { normalizeIndianPhoneNumber } from "@/utils/phone";
@@ -170,6 +172,15 @@ export default function HomeClient({
 
   const [ticketResult, setTicketResult] = useState<BookingResult | null>(null);
   const [seatModalSchedule, setSeatModalSchedule] = useState<SeatModalSchedule | null>(null);
+  const [busGallery, setBusGallery] = useState<{
+    name: string;
+    registrationNumber?: string | null;
+    seats?: number | null;
+    features?: string | null;
+    images: string[];
+    initialIndex: number;
+  } | null>(null);
+  const [cardImageIndexes, setCardImageIndexes] = useState<Record<string, number>>({});
 
   const [searchStep, setSearchStep] = useState<0 | 1>(0);
   
@@ -184,6 +195,8 @@ export default function HomeClient({
       id?: string;
       name: string;
       registration_number: string | null;
+      image_url?: string | null;
+      image_urls?: string[] | null;
       is_ac?: boolean;
       seat_booking_enabled?: boolean;
     } | null;
@@ -861,6 +874,29 @@ export default function HomeClient({
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="font-bold text-[#00342b] text-base">{busName} {schedule.vehicles?.is_ac ? <span className="text-[10px] px-1 py-0.5 bg-blue-100 text-blue-800 rounded">AC</span> : <span className="text-[10px] px-1 py-0.5 bg-gray-100 text-gray-800 rounded">Non-AC</span>}</span>
+                                  {(() => {
+                                    const imgs = getVehicleImages(schedule.vehicles);
+                                    if (imgs.length === 0) return null;
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setBusGallery({
+                                            name: busName,
+                                            registrationNumber: regNo,
+                                            seats: schedule.total_seats,
+                                            features: schedule.vehicles?.features,
+                                            images: imgs,
+                                            initialIndex: 0,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#f0f9f6] text-[#004d40] border border-[#004d40]/20 hover:bg-[#e2f1ec] transition"
+                                      >
+                                        <span className="material-symbols-outlined text-[12px]">photo_library</span>
+                                        {imgs.length > 1 ? `${imgs.length} Photos` : 'Photo'}
+                                      </button>
+                                    );
+                                  })()}
                                 </div>
 
                                 {/* Right Side: Bus Number & Status Badge */}
@@ -1191,8 +1227,32 @@ export default function HomeClient({
                               <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
                               <span className="font-semibold text-[#006493]">{arrTime}</span>
                             </div>
-                            <div className="mt-2 text-xs font-semibold px-2 py-0.5 bg-green-50 text-green-700 rounded-md inline-block">
-                              {schedule.available_seats} Seats Available
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold px-2 py-0.5 bg-green-50 text-green-700 rounded-md inline-block">
+                                {schedule.available_seats} Seats Available
+                              </span>
+                              {(() => {
+                                const imgs = getVehicleImages(schedule.vehicles);
+                                if (imgs.length === 0) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setBusGallery({
+                                        name: busName,
+                                        registrationNumber: schedule.vehicles?.registration_number,
+                                        seats: schedule.total_seats,
+                                        images: imgs,
+                                        initialIndex: 0,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 bg-[#f0f9f6] text-[#004d40] border border-[#004d40]/20 rounded-md hover:bg-[#e2f1ec] transition"
+                                  >
+                                    <span className="material-symbols-outlined text-[14px]">photo_library</span>
+                                    {imgs.length > 1 ? `Photos (${imgs.length})` : 'View Photo'}
+                                  </button>
+                                );
+                              })()}
                             </div>
                           </div>
                           
@@ -1426,6 +1486,10 @@ export default function HomeClient({
                 !availabilityLoading &&
                 platformSettings.whole_bus_booking_enabled &&
                 selectedBuses.includes(bus.id);
+              const busImages = getVehicleImages(bus);
+              const activeImgIdx = busImages.length > 0 ? (cardImageIndexes[bus.id] ?? 0) % busImages.length : 0;
+              const activeImgUrl = busImages[activeImgIdx] || null;
+              const hasMultipleImages = busImages.length > 1;
               return (
                 <div 
                   key={bus.id} 
@@ -1442,15 +1506,16 @@ export default function HomeClient({
                   } luminous-shadow group transition-all duration-300 relative`}
                 >
                   <div className="relative h-56 overflow-hidden bg-gray-50 flex items-center justify-center">
-                    {bus.image_url ? (
+                    {activeImgUrl ? (
                       <Image
-                        src={resolveStaticImage(bus.image_url) || bus.image_url}
-                        alt={bus.name}
+                        key={activeImgUrl}
+                        src={resolveStaticImage(activeImgUrl) || activeImgUrl}
+                        alt={`${bus.name}${hasMultipleImages ? ` photo ${activeImgIdx + 1} of ${busImages.length}` : ''}`}
                         width={600}
                         height={400}
                         sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
                         loading={busIdx < 3 ? 'eager' : 'lazy'}
-                        placeholder={typeof resolveStaticImage(bus.image_url) === 'object' ? 'blur' : 'empty'}
+                        placeholder={typeof resolveStaticImage(activeImgUrl) === 'object' ? 'blur' : 'empty'}
                         className={`w-full h-full object-contain p-4 transition-transform duration-500 ${isReserved ? 'grayscale-[35%] opacity-80' : 'group-hover:scale-105'}`}
                       />
                     ) : (
@@ -1459,6 +1524,75 @@ export default function HomeClient({
                     <div className="absolute top-4 left-4 bg-[#004d40]/90 text-white px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase shadow-sm">
                       Premium
                     </div>
+                    {busImages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setBusGallery({
+                            name: bus.name,
+                            registrationNumber: bus.registration_number,
+                            seats: bus.capacity_seats,
+                            features: bus.features,
+                            images: busImages,
+                            initialIndex: activeImgIdx,
+                          });
+                        }}
+                        aria-label={`View ${busImages.length} photo${busImages.length === 1 ? '' : 's'} of ${bus.name}`}
+                        className="absolute top-4 right-4 pointer-events-auto bg-black/65 hover:bg-black/85 text-white px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 shadow-sm backdrop-blur-xs transition"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">photo_library</span>
+                        {hasMultipleImages ? `${activeImgIdx + 1}/${busImages.length}` : 'View'}
+                      </button>
+                    )}
+                    {hasMultipleImages && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCardImageIndexes((prev) => ({
+                              ...prev,
+                              [bus.id]: (activeImgIdx - 1 + busImages.length) % busImages.length,
+                            }));
+                          }}
+                          aria-label={`Previous photo of ${bus.name}`}
+                          className="absolute left-2 top-1/2 -translate-y-1/2 z-10 pointer-events-auto w-8 h-8 rounded-full bg-black/60 hover:bg-black/85 text-white flex items-center justify-center transition shadow-md"
+                        >
+                          <span className="material-symbols-outlined text-[20px]">chevron_left</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCardImageIndexes((prev) => ({
+                              ...prev,
+                              [bus.id]: (activeImgIdx + 1) % busImages.length,
+                            }));
+                          }}
+                          aria-label={`Next photo of ${bus.name}`}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 z-10 pointer-events-auto w-8 h-8 rounded-full bg-black/60 hover:bg-black/85 text-white flex items-center justify-center transition shadow-md"
+                        >
+                          <span className="material-symbols-outlined text-[20px]">chevron_right</span>
+                        </button>
+                        <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex items-center gap-1.5 pointer-events-auto">
+                          {busImages.map((_, dotIdx) => (
+                            <button
+                              key={dotIdx}
+                              type="button"
+                              aria-label={`Show photo ${dotIdx + 1} of ${bus.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCardImageIndexes((prev) => ({ ...prev, [bus.id]: dotIdx }));
+                              }}
+                              className={`h-1.5 rounded-full transition-all ${
+                                dotIdx === activeImgIdx ? 'w-4 bg-[#004d40]' : 'w-1.5 bg-[#004d40]/35 hover:bg-[#004d40]/60'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   <div className="p-6 space-y-4">
@@ -1722,6 +1856,18 @@ export default function HomeClient({
           requestedSeatsHint={parseInt(searchParams.seats || '1', 10) || 1}
           onClose={() => setSeatModalSchedule(null)}
           onBooked={handleSeatBooked}
+        />
+      )}
+
+      {busGallery && (
+        <VehicleGalleryModal
+          name={busGallery.name}
+          registrationNumber={busGallery.registrationNumber}
+          seats={busGallery.seats}
+          features={busGallery.features}
+          images={busGallery.images}
+          initialIndex={busGallery.initialIndex}
+          onClose={() => setBusGallery(null)}
         />
       )}
     </main>

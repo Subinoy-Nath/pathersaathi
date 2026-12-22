@@ -103,8 +103,9 @@ describe('validateSelectedSeatNumbers', () => {
     assert.equal(validateSelectedSeatNumbers([0], 40).valid, false)
   })
 
-  it('formats seat numbers cleanly', () => {
+  it('formats seat numbers cleanly including separate cabin C-series seats', () => {
     assert.equal(formatSeatNumbers([12, 6, 13]), '6, 12, 13')
+    assert.equal(formatSeatNumbers([1, 102, 5, 101]), 'C1, C2, 1, 5')
     assert.equal(formatSeatNumbers(null), '—')
   })
 })
@@ -156,7 +157,7 @@ describe('customBusSeatLayout', () => {
     assert.deepEqual(getAllSeatNumbersFromLayout(renderable), [1, 2, 3, 4, 5, 6, 7, 8])
   })
 
-  it('supports cabin seat range with door above or below cabin and detects duplicates', () => {
+  it('supports separate cabin seat numbering (C1, C2, ...) independent of deck seats', () => {
     const withCabin = {
       version: 1 as const,
       door_position: 'front_left' as const,
@@ -168,46 +169,46 @@ describe('customBusSeatLayout', () => {
         door_position_relative: 'door_below_cabin' as const,
       },
       rows: [
-        { kind: 'standard' as const, cells: [4, 5, 6, 7] as [number, number, number, number] },
-        { kind: 'last_row' as const, cells: [8, 9, 10, 11, 12] },
+        { kind: 'standard' as const, cells: [1, 2, 3, 4] as [number, number, number, number] },
+        { kind: 'last_row' as const, cells: [5, 6, 7, 8, 9] },
       ],
     }
 
     const res = validateCustomSeatLayout(withCabin)
     assert.equal(res.valid, true)
     assert.equal(res.seatCount, 12)
-    assert.equal(res.maxSeatNumber, 12)
+    assert.equal(res.maxSeatNumber, 9)
 
     const renderable = customToBusSeatLayout(res.layout!)
     assert.equal(renderable.driverPosition, 'front_right')
     assert.equal(renderable.cabin?.doorOrder, 'door_below_cabin')
-    assert.deepEqual(renderable.cabin?.seats, [1, 2, 3])
+    assert.deepEqual(renderable.cabin?.seats, [101, 102, 103])
     assert.deepEqual(getAllSeatNumbersFromLayout(renderable), [
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+      101, 102, 103, 1, 2, 3, 4, 5, 6, 7, 8, 9,
     ])
 
-    // Duplicate between cabin (1..3) and row 1 (3) must be rejected
-    const dupCabin = {
+    // Duplicate within deck rows is still rejected
+    const dupDeck = {
       ...withCabin,
       rows: [
-        { kind: 'standard' as const, cells: [3, 5, 6, 7] as [number, number, number, number] },
+        { kind: 'standard' as const, cells: [3, 3, 6, 7] as [number, number, number, number] },
       ],
     }
-    const dupRes = validateCustomSeatLayout(dupCabin)
+    const dupRes = validateCustomSeatLayout(dupDeck)
     assert.equal(dupRes.valid, false)
     assert.deepEqual(dupRes.duplicateSeats, [3])
 
-    // Auto-number renumbers cabin first, then deck rows
+    // Auto-number renumbers cabin separately to C1..C3 and deck separately to 1..4
     const renumbered = autoNumberCustomLayout({
       ...withCabin,
-      cabin: { ...withCabin.cabin, start_seat: 10, end_seat: 12 },
+      cabin: { ...withCabin.cabin, start_seat: 4, end_seat: 6 },
       rows: [{ kind: 'standard', cells: [null, 20, 21, 22] }],
     })
     assert.equal(renumbered.cabin?.start_seat, 1)
     assert.equal(renumbered.cabin?.end_seat, 3)
-    assert.deepEqual(renumbered.rows[0].cells, [null, 4, 5, 6])
+    assert.deepEqual(renumbered.rows[0].cells, [null, 1, 2, 3])
 
-    // Invalid ranges rejected
+    // Invalid ranges rejected (end < start or > C10)
     assert.equal(
       validateCustomSeatLayout({
         ...withCabin,
@@ -224,7 +225,7 @@ describe('customBusSeatLayout', () => {
     )
   })
 
-  it('fixes door below cabin and auto-continues seat numbers after edits', () => {
+  it('fixes door below cabin and keeps deck numbers independent of cabin range', () => {
     const base = {
       version: 1 as const,
       door_position: 'front_left' as const,
@@ -236,8 +237,8 @@ describe('customBusSeatLayout', () => {
         door_position_relative: 'door_above_cabin' as const,
       },
       rows: [
-        { kind: 'standard' as const, cells: [3, null, 4, 5] as [number, number | null, number, number] },
-        { kind: 'last_row' as const, cells: [6, 7, 8, 9, 10] },
+        { kind: 'standard' as const, cells: [1, null, 2, 3] as [number, number | null, number, number] },
+        { kind: 'last_row' as const, cells: [4, 5, 6, 7, 8] },
       ],
     }
 
@@ -247,20 +248,20 @@ describe('customBusSeatLayout', () => {
     assert.equal(rendered.doorPosition, 'front_left')
     assert.equal(rendered.cabin?.doorOrder, 'door_below_cabin')
 
-    // Updating cabin range 1..2 -> 1..4 cascades all non-null deck cells (preserving null gap)
+    // Updating cabin range C1..C2 -> C1..C4 does NOT shift deck seat numbers
     const afterCabin = cascadeDeckFromCabin(base, { ...base.cabin, end_seat: 4 })
     assert.equal(afterCabin.cabin?.door_position_relative, 'door_below_cabin')
-    assert.deepEqual(afterCabin.rows[0].cells, [5, null, 6, 7])
-    assert.deepEqual(afterCabin.rows[1].cells, [8, 9, 10, 11, 12])
+    assert.deepEqual(afterCabin.rows[0].cells, [1, null, 2, 3])
+    assert.deepEqual(afterCabin.rows[1].cells, [4, 5, 6, 7, 8])
 
-    // Updating Row 1 C3 (6) -> 10 cascades only subsequent occupied cells
+    // Updating Row 1 Col 3 (2) -> 10 cascades only subsequent occupied deck cells
     const afterCell = cascadeCustomLayoutFromCell(afterCabin, 0, 2, 10)
-    assert.deepEqual(afterCell.rows[0].cells, [5, null, 10, 11])
+    assert.deepEqual(afterCell.rows[0].cells, [1, null, 10, 11])
     assert.deepEqual(afterCell.rows[1].cells, [12, 13, 14, 15, 16])
 
     // Clearing a cell to null preserves subsequent numbers
     const afterClear = cascadeCustomLayoutFromCell(afterCell, 0, 2, null)
-    assert.deepEqual(afterClear.rows[0].cells, [5, null, null, 11])
+    assert.deepEqual(afterClear.rows[0].cells, [1, null, null, 11])
     assert.deepEqual(afterClear.rows[1].cells, [12, 13, 14, 15, 16])
   })
 })

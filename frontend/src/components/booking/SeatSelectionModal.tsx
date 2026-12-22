@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { createClient } from '@/utils/supabase/client'
 import { createTicketBooking, getScheduleSeatMap } from '@/app/actions'
-import { CustomBusSeatLayout, formatSeatNumbers } from '@/lib/busSeatLayout'
+import { CustomBusSeatLayout, compareSeatIds, formatSeatNumbers } from '@/lib/busSeatLayout'
 import BusSeatMap from './BusSeatMap'
 
 export interface SeatModalSchedule {
@@ -159,7 +159,7 @@ export default function SeatSelectionModal({
       return
     }
 
-    setSelectedSeats((prev) => [...prev, seatNumber].sort((a, b) => a - b))
+    setSelectedSeats((prev) => [...prev, seatNumber].sort(compareSeatIds))
   }
 
   const handleConfirmBooking = async () => {
@@ -200,7 +200,7 @@ export default function SeatSelectionModal({
         const taken = Array.isArray(res.taken_seats) ? res.taken_seats : []
         if (taken.length > 0) {
           setOccupiedSeats((prev) =>
-            Array.from(new Set([...prev, ...taken])).sort((a, b) => a - b)
+            Array.from(new Set([...prev, ...taken])).sort(compareSeatIds)
           )
           setSelectedSeats((prev) => prev.filter((s) => !taken.includes(s)))
           setErrorMsg(

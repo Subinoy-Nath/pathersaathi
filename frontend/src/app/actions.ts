@@ -137,7 +137,7 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
       available_seats, 
       base_fare,
       status,
-      vehicles(id, name, registration_number, features, capacity_seats, seat_booking_enabled)
+      vehicles(id, name, registration_number, features, capacity_seats, seat_booking_enabled, image_url, image_urls)
     `)
     .in('route_id', validRouteIds)
     .eq('status', 'scheduled')
@@ -733,6 +733,7 @@ export interface TodayScheduleItem {
     name: string
     registration_number: string | null
     image_url: string | null
+    image_urls?: string[] | null
     features?: string | null
     is_ac?: boolean
   } | null

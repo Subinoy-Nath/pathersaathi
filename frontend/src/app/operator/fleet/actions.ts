@@ -9,6 +9,7 @@ import { getSafeAuthErrorMessage, getSafeErrorMessage } from '@/lib/errorMessage
 import { checkUniqueEmailAndPhone } from '@/lib/uniqueAccountCheck'
 import { validateCustomSeatLayout } from '@/lib/busSeatLayout'
 import { sanitizePlainText } from '@/lib/inputValidation'
+import { getVehicleImages, MAX_VEHICLE_IMAGES, parseImageUrlsJson } from '@/lib/vehicleImages'
 import type { Json } from '@/types/database.types'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -45,6 +46,38 @@ function isAllowedVehicleImageUrl(url: string): boolean {
   return url.startsWith(prefix) && !url.includes('..')
 }
 
+function extractOwnedStoragePath(url: string, ownerId: string): string | null {
+  const marker = '/storage/v1/object/public/vehicle-images/'
+  const idx = url.indexOf(marker)
+  if (idx < 0) return null
+  const oldPath = url.slice(idx + marker.length)
+  if (!oldPath || oldPath.includes('..') || !oldPath.startsWith(`${ownerId}/`)) {
+    return null
+  }
+  return oldPath
+}
+
+function validateVehicleImageUrls(urls: string[]): { urls: string[]; error?: string } {
+  const deduped: string[] = []
+  const seen = new Set<string>()
+  for (const raw of urls) {
+    const u = raw.trim()
+    if (!u || seen.has(u)) continue
+    if (!isAllowedVehicleImageUrl(u)) {
+      return { urls: [], error: 'One or more bus photo URLs are invalid.' }
+    }
+    seen.add(u)
+    deduped.push(u)
+  }
+  if (deduped.length > MAX_VEHICLE_IMAGES) {
+    return {
+      urls: [],
+      error: `You can upload up to ${MAX_VEHICLE_IMAGES} photos per bus.`,
+    }
+  }
+  return { urls: deduped }
+}
+
 async function uploadVehiclePhoto(
   supabase: SupabaseClient,
   ownerId: string,
@@ -68,7 +101,8 @@ async function uploadVehiclePhoto(
     return { error: 'Uploaded file is not a valid JPG, PNG, or WebP image.' }
   }
 
-  const objectPath = `${ownerId}/${fileLabel}-${Date.now()}.${detectedExt}`
+  const uniqueSuffix = Math.random().toString(36).slice(2, 8)
+  const objectPath = `${ownerId}/${fileLabel}-${Date.now()}-${uniqueSuffix}.${detectedExt}`
   const { error: uploadErr } = await supabase.storage
     .from('vehicle-images')
     .upload(objectPath, bytes, {
@@ -130,6 +164,7 @@ export async function upsertVehicle(formData: FormData) {
   const features = sanitizePlainText(formData.get('features'), 160) || null
   const registration_number = sanitizePlainText(formData.get('registration_number'), 40) || null
   let image_url = (formData.get('image_url') as string)?.trim() || null
+  const parsedImageUrls = parseImageUrlsJson(formData.get('image_urls'))
   const photoEntry = formData.get('photo')
   const is_active = formData.get('is_active') === 'true'
 
@@ -147,14 +182,28 @@ export async function upsertVehicle(formData: FormData) {
     return { success: false, error: 'Capacity must be between 1 and 100 seats.' }
   }
 
-  // Validate image_url: relative /images/ path or uploaded vehicle-images storage URL
-  if (image_url && !isAllowedVehicleImageUrl(image_url)) {
-    return { success: false, error: 'Image URL must be a valid bus image path.' }
+  let image_urls: string[] = []
+  if (parsedImageUrls !== null) {
+    const validatedUrls = validateVehicleImageUrls(parsedImageUrls)
+    if (validatedUrls.error) {
+      return { success: false, error: validatedUrls.error }
+    }
+    image_urls = validatedUrls.urls
+    image_url = image_urls[0] || null
+  } else if (image_url) {
+    // Validate legacy single image_url: relative /images/ path or uploaded vehicle-images storage URL
+    if (!isAllowedVehicleImageUrl(image_url)) {
+      return { success: false, error: 'Image URL must be a valid bus image path.' }
+    }
+    image_urls = [image_url]
   }
 
-  // Upload photo if provided
+  // Upload single photo if provided directly
   let uploadedObjectPath: string | null = null
   if (photoEntry instanceof File && photoEntry.size > 0) {
+    if (image_urls.length >= MAX_VEHICLE_IMAGES) {
+      return { success: false, error: `You can upload up to ${MAX_VEHICLE_IMAGES} photos per bus.` }
+    }
     const fileLabel = vehicleId && UUID_REGEX.test(vehicleId) ? vehicleId : 'new-bus'
     const uploadRes = await uploadVehiclePhoto(
       supabase,
@@ -166,7 +215,8 @@ export async function upsertVehicle(formData: FormData) {
     if (uploadRes.error || !uploadRes.publicUrl) {
       return { success: false, error: uploadRes.error || 'Could not upload bus photo. Please try again.' }
     }
-    image_url = uploadRes.publicUrl
+    image_urls = [uploadRes.publicUrl, ...image_urls.filter((u) => u !== uploadRes.publicUrl)]
+    image_url = image_urls[0] || null
     uploadedObjectPath = uploadRes.objectPath || null
   }
 
@@ -179,6 +229,7 @@ export async function upsertVehicle(formData: FormData) {
     features,
     registration_number,
     image_url,
+    image_urls,
     is_active,
   }
 
@@ -298,8 +349,11 @@ export async function upsertRoute(formData: FormData) {
     if (updateError) {
       return { success: false, error: getSafeErrorMessage(updateError, 'Failed to update route. Please try again.', 'upsertRoute:update') }
     }
+
+    revalidatePath('/operator/fleet')
+    return { success: true, routeId }
   } else {
-    const { error: insertError } = await supabase
+    const { data: inserted, error: insertError } = await supabase
       .from('routes')
       .insert({
         owner_id: user.id,
@@ -309,14 +363,16 @@ export async function upsertRoute(formData: FormData) {
         distance_km: parsedDistanceKm,
         estimated_duration_mins: parsedDurationMins,
       })
+      .select('id')
+      .single()
 
     if (insertError) {
       return { success: false, error: getSafeErrorMessage(insertError, 'Failed to create route. Please try again.', 'upsertRoute:insert') }
     }
-  }
 
-  revalidatePath('/operator/fleet')
-  return { success: true }
+    revalidatePath('/operator/fleet')
+    return { success: true, routeId: inserted?.id }
+  }
 }
 
 /**
@@ -379,6 +435,112 @@ export async function upsertRouteStops(
 
   revalidatePath('/operator/fleet')
   return { success: true }
+}
+
+/**
+ * Adds a new destination/location to public.locations so operators can use it
+ * as an origin, destination, or intermediate stop, and customers can search it on the homepage.
+ */
+export async function addLocation(formData: FormData) {
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
+  }
+
+  const name = sanitizePlainText(formData.get('name'), 100)
+  const description = sanitizePlainText(formData.get('description'), 200)
+
+  if (!name || name.length < 2) {
+    return { success: false, error: 'Destination name must be at least 2 characters.' }
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('operator_add_location', {
+    p_name: name,
+    p_description: description || undefined,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to add destination. Please try again.',
+        'addLocation:rpc'
+      ),
+    }
+  }
+
+  const result = rpcData as {
+    success?: boolean
+    error?: string
+    message?: string
+    location?: { id: string; name: string; description: string | null }
+  } | null
+
+  if (!result?.success || !result.location) {
+    return {
+      success: false,
+      error: result?.error || 'Failed to add destination. Please try again.',
+    }
+  }
+
+  updateTag('locations')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/')
+  return {
+    success: true,
+    location: result.location,
+    message: result.message || `Destination "${result.location.name}" added successfully.`,
+  }
+}
+
+/**
+ * Soft-deletes a custom route owned by the calling operator via atomic SECURITY DEFINER RPC
+ * (avoids the SELECT-policy conflict when setting deleted_at/is_active on public.routes).
+ * Blocks deletion when active schedules or recurring templates still reference the route.
+ * System/global routes (owner_id IS NULL) cannot be deleted by operators.
+ */
+export async function deleteRoute(routeId: string) {
+  if (!UUID_REGEX.test(routeId || '')) {
+    return { success: false, error: 'Invalid route ID.' }
+  }
+
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('delete_operator_route', {
+    p_route_id: routeId,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to delete route. Please try again.',
+        'deleteRoute:rpc'
+      ),
+    }
+  }
+
+  const result = rpcData as { success?: boolean; error?: string; message?: string } | null
+  if (!result?.success) {
+    return {
+      success: false,
+      error: result?.error || 'Failed to delete route. Please try again.',
+    }
+  }
+
+  updateTag('schedules')
+  updateTag('broadcasts')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/')
+  return { success: true, message: result.message || 'Route deleted successfully.' }
 }
 
 
@@ -1480,74 +1642,152 @@ export async function deleteScheduleRun(scheduleId: string) {
 
 /**
  * Clears/soft-deletes ALL scheduled runs for the operator's fleet.
+ * When includeTemplates is true, also soft-deletes all active recurring templates
+ * so runs are not automatically re-generated by the rolling schedule engine.
  */
-export async function clearAllScheduledRuns() {
+export async function clearAllScheduledRuns(includeTemplates: boolean = false) {
   const supabase = await createClient()
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return { success: false, error: 'You must be logged in.' }
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
   }
 
+  const now = new Date().toISOString()
+
   // 1. Get operator's vehicle IDs
-  const { data: vehicles } = await supabase
+  const { data: vehicles, error: vehiclesError } = await supabase
     .from('vehicles')
     .select('id')
     .eq('owner_id', user.id)
     .is('deleted_at', null)
 
+  if (vehiclesError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(vehiclesError, 'Failed to load fleet vehicles. Please try again.', 'clearAllScheduledRuns:vehicles'),
+    }
+  }
+
   const vehicleIds = vehicles?.map(v => v.id) || []
-  if (vehicleIds.length === 0) {
-    return { success: true, message: 'No vehicles found to clear.' }
+  let clearedRuns = false
+
+  if (vehicleIds.length > 0) {
+    // 2. Try atomic RPC
+    const { error: rpcError } = await supabase.rpc('clear_operator_schedules', {
+      p_vehicle_ids: vehicleIds
+    })
+
+    if (rpcError) {
+      // 3. Direct update fallback
+      const { error: updateError } = await supabase
+        .from('schedules')
+        .update({
+          deleted_at: now,
+          status: 'cancelled',
+          cancelled_at: now,
+          cancelled_by: user.id,
+          pause_reason: 'Batch cleared by operator',
+          updated_at: now
+        })
+        .in('vehicle_id', vehicleIds)
+        .is('deleted_at', null)
+
+      if (updateError) {
+        return {
+          success: false,
+          error: getSafeErrorMessage(rpcError || updateError, 'Failed to clear scheduled runs. Please try again.', 'clearAllScheduledRuns'),
+        }
+      }
+
+      // Deactivate all associated broadcast alerts for operator
+      await supabase
+        .from('broadcast_notifications')
+        .update({
+          is_active: false,
+          updated_at: now
+        })
+        .eq('operator_id', user.id)
+        .eq('is_active', true)
+    }
+
+    clearedRuns = true
   }
 
-  // 2. Try atomic RPC
-  const { error: rpcError } = await supabase.rpc('clear_operator_schedules', {
-    p_vehicle_ids: vehicleIds
-  })
+  if (includeTemplates) {
+    const { error: tmplError } = await supabase
+      .from('recurring_schedule_templates')
+      .update({
+        deleted_at: now,
+        updated_at: now
+      })
+      .eq('operator_id', user.id)
+      .is('deleted_at', null)
 
-  if (!rpcError) {
-    updateTag('schedules')
-    revalidatePath('/operator/fleet')
-    revalidatePath('/operator')
-    revalidatePath('/')
-    return { success: true, message: 'All scheduled departures have been successfully cleared.' }
+    if (tmplError) {
+      return {
+        success: false,
+        error: getSafeErrorMessage(
+          tmplError,
+          clearedRuns
+            ? 'Scheduled departures were cleared, but failed to delete recurring templates. Please try again.'
+            : 'Failed to delete recurring templates. Please try again.',
+          'clearAllScheduledRuns:templates'
+        ),
+      }
+    }
   }
 
-  // 3. Direct update fallback
+  updateTag('schedules')
+  updateTag('broadcasts')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/')
+
+  if (!clearedRuns && !includeTemplates) {
+    return { success: true, message: 'No scheduled departures found to clear.' }
+  }
+
+  return {
+    success: true,
+    message: includeTemplates
+      ? 'All scheduled departures and recurring templates have been deleted.'
+      : 'All scheduled departures have been deleted.',
+  }
+}
+
+/**
+ * Soft deletes ALL recurring schedule templates owned by the operator.
+ */
+export async function deleteAllRecurringTemplates() {
+  const supabase = await createClient()
+
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
+  }
+
   const now = new Date().toISOString()
   const { error: updateError } = await supabase
-    .from('schedules')
+    .from('recurring_schedule_templates')
     .update({
       deleted_at: now,
-      status: 'cancelled',
-      cancelled_at: now,
-      cancelled_by: user.id,
-      pause_reason: 'Batch cleared by operator',
-      updated_at: now
-    })
-    .in('vehicle_id', vehicleIds)
-    .is('deleted_at', null)
-
-  if (updateError) {
-    return { success: false, error: getSafeErrorMessage(rpcError || updateError, 'Failed to clear scheduled runs. Please try again.', 'clearAllScheduledRuns') }
-  }
-
-  // Deactivate all associated broadcast alerts for operator
-  await supabase
-    .from('broadcast_notifications')
-    .update({
-      is_active: false,
       updated_at: now
     })
     .eq('operator_id', user.id)
-    .eq('is_active', true)
+    .is('deleted_at', null)
+
+  if (updateError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(updateError, 'Failed to delete recurring templates. Please try again.', 'deleteAllRecurringTemplates'),
+    }
+  }
 
   updateTag('schedules')
   revalidatePath('/operator/fleet')
   revalidatePath('/operator')
-  revalidatePath('/')
-  return { success: true, message: 'All scheduled departures have been successfully cleared.' }
+  return { success: true, message: 'All recurring schedule templates have been deleted.' }
 }
 
 async function requireOperator(
@@ -1815,7 +2055,86 @@ export async function updateVehicleSeatLayout(vehicleId: string, rawLayout: unkn
 }
 
 /**
- * Updates a bus's name, registration number, features, active status, and optional uploaded photo.
+ * Uploads a single bus photo into the operator's folder in `vehicle-images`.
+ * Keeping one file per Server Action request avoids hitting the 4 MB body size limit
+ * when operators upload multiple photos (up to 10 × 2 MB per bus).
+ */
+export async function uploadVehicleGalleryPhoto(formData: FormData) {
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  const vehicleId = ((formData.get('vehicle_id') as string) || '').trim()
+  if (vehicleId) {
+    if (!UUID_REGEX.test(vehicleId)) {
+      return { success: false, error: 'Invalid vehicle ID.' }
+    }
+    const { data: existing, error: fetchErr } = await supabase
+      .from('vehicles')
+      .select('id, owner_id')
+      .eq('id', vehicleId)
+      .is('deleted_at', null)
+      .single()
+
+    if (fetchErr || !existing || existing.owner_id !== user.id) {
+      return { success: false, error: 'You can only upload photos for your own vehicles.' }
+    }
+  }
+
+  const photoEntry = formData.get('photo')
+  if (!(photoEntry instanceof File) || photoEntry.size === 0) {
+    return { success: false, error: 'Please choose a valid image file.' }
+  }
+
+  const fileLabel = vehicleId || 'new-bus'
+  const uploadRes = await uploadVehiclePhoto(
+    supabase,
+    user.id,
+    photoEntry,
+    fileLabel,
+    'uploadVehicleGalleryPhoto'
+  )
+
+  if (uploadRes.error || !uploadRes.publicUrl) {
+    return {
+      success: false,
+      error: uploadRes.error || 'Could not upload bus photo. Please try again.',
+    }
+  }
+
+  return { success: true, publicUrl: uploadRes.publicUrl }
+}
+
+/**
+ * Removes newly uploaded storage photos that were never saved to a vehicle record.
+ * Strictly scoped to the authenticated operator's `<user.id>/` storage prefix.
+ */
+export async function cleanupUploadedVehiclePhotos(urls: string[]) {
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  if (!Array.isArray(urls) || urls.length === 0) {
+    return { success: true }
+  }
+
+  const paths = urls
+    .map((url) => extractOwnedStoragePath(String(url || ''), user.id))
+    .filter((p): p is string => Boolean(p))
+
+  if (paths.length > 0) {
+    await supabase.storage.from('vehicle-images').remove(paths).catch(() => {})
+  }
+
+  return { success: true }
+}
+
+/**
+ * Updates a bus's name, registration number, features, active status, and photo gallery.
  * Validates MIME type, file size (max 2 MB), and image magic bytes before uploading to Storage.
  */
 export async function updateVehicleDetails(formData: FormData) {
@@ -1835,6 +2154,7 @@ export async function updateVehicleDetails(formData: FormData) {
   const features = sanitizePlainText(formData.get('features'), 160) || null
   const is_active = formData.get('is_active') === 'true'
   const removePhoto = formData.get('remove_photo') === 'true'
+  const parsedImageUrls = parseImageUrlsJson(formData.get('image_urls'))
   const photoEntry = formData.get('photo')
 
   if (!name || name.length < 2) {
@@ -1843,7 +2163,7 @@ export async function updateVehicleDetails(formData: FormData) {
 
   const { data: existing, error: fetchErr } = await supabase
     .from('vehicles')
-    .select('id, owner_id, image_url')
+    .select('id, owner_id, image_url, image_urls')
     .eq('id', vehicleId)
     .is('deleted_at', null)
     .single()
@@ -1852,9 +2172,26 @@ export async function updateVehicleDetails(formData: FormData) {
     return { success: false, error: 'You can only edit your own vehicles.' }
   }
 
-  let nextImageUrl: string | null = removePhoto ? null : existing.image_url
+  const previousUrls = getVehicleImages(existing)
+  let nextImageUrls: string[]
+
+  if (parsedImageUrls !== null) {
+    const validatedUrls = validateVehicleImageUrls(parsedImageUrls)
+    if (validatedUrls.error) {
+      return { success: false, error: validatedUrls.error }
+    }
+    nextImageUrls = validatedUrls.urls
+  } else {
+    nextImageUrls = removePhoto ? [] : previousUrls
+  }
 
   if (photoEntry instanceof File && photoEntry.size > 0) {
+    if (nextImageUrls.length >= MAX_VEHICLE_IMAGES) {
+      return {
+        success: false,
+        error: `You can upload up to ${MAX_VEHICLE_IMAGES} photos per bus.`,
+      }
+    }
     const uploadRes = await uploadVehiclePhoto(
       supabase,
       user.id,
@@ -1868,8 +2205,13 @@ export async function updateVehicleDetails(formData: FormData) {
         error: uploadRes.error || 'Could not upload bus photo. Please try again.',
       }
     }
-    nextImageUrl = uploadRes.publicUrl
+    nextImageUrls = [
+      uploadRes.publicUrl,
+      ...nextImageUrls.filter((u) => u !== uploadRes.publicUrl),
+    ]
   }
+
+  const nextImageUrl: string | null = nextImageUrls[0] || null
 
   const { error: updateErr } = await supabase
     .from('vehicles')
@@ -1878,6 +2220,7 @@ export async function updateVehicleDetails(formData: FormData) {
       registration_number,
       features,
       image_url: nextImageUrl,
+      image_urls: nextImageUrls,
       is_active,
       updated_at: new Date().toISOString(),
     })
@@ -1895,18 +2238,15 @@ export async function updateVehicleDetails(formData: FormData) {
     }
   }
 
-  // Clean up previous uploaded storage photo (never deletes static /images/* files)
-  if (
-    existing.image_url &&
-    existing.image_url !== nextImageUrl &&
-    existing.image_url.includes('/storage/v1/object/public/vehicle-images/')
-  ) {
-    const marker = '/storage/v1/object/public/vehicle-images/'
-    const idx = existing.image_url.indexOf(marker)
-    const oldPath = idx >= 0 ? existing.image_url.slice(idx + marker.length) : ''
-    if (oldPath && oldPath.startsWith(`${user.id}/`)) {
-      await supabase.storage.from('vehicle-images').remove([oldPath]).catch(() => {})
-    }
+  // Clean up removed uploaded storage photos (never deletes static /images/* files)
+  const keptSet = new Set(nextImageUrls)
+  const pathsToRemove = previousUrls
+    .filter((url) => !keptSet.has(url))
+    .map((url) => extractOwnedStoragePath(url, user.id))
+    .filter((p): p is string => Boolean(p))
+
+  if (pathsToRemove.length > 0) {
+    await supabase.storage.from('vehicle-images').remove(pathsToRemove).catch(() => {})
   }
 
   updateTag('vehicles')
@@ -1914,7 +2254,7 @@ export async function updateVehicleDetails(formData: FormData) {
   revalidatePath('/operator/fleet')
   revalidatePath('/operator')
   revalidatePath('/')
-  return { success: true, image_url: nextImageUrl }
+  return { success: true, image_url: nextImageUrl, image_urls: nextImageUrls }
 }
 
 /**

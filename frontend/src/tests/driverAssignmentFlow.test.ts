@@ -126,7 +126,7 @@ test('Driver Assignment Flow & Security Integrity', async (t) => {
     email: operatorEmail,
     password
   })
-  assert.ifError(opSignInErr, 'Operator must sign in successfully')
+  assert.equal(opSignInErr, null, 'Operator must sign in successfully')
 
   const otherOpClient = createClient<Database>(SUPABASE_URL, SUPABASE_ANON_KEY, {
     auth: { persistSession: false, autoRefreshToken: false }
@@ -135,7 +135,7 @@ test('Driver Assignment Flow & Security Integrity', async (t) => {
     email: otherOpEmail,
     password
   })
-  assert.ifError(otherOpSignInErr, 'Other Operator must sign in successfully')
+  assert.equal(otherOpSignInErr, null, 'Other Operator must sign in successfully')
 
   const driver1Client = createClient<Database>(SUPABASE_URL, SUPABASE_ANON_KEY, {
     auth: { persistSession: false, autoRefreshToken: false }
@@ -144,7 +144,7 @@ test('Driver Assignment Flow & Security Integrity', async (t) => {
     email: driver1Email,
     password
   })
-  assert.ifError(drv1SignInErr, 'Driver 1 must sign in successfully')
+  assert.equal(drv1SignInErr, null, 'Driver 1 must sign in successfully')
 
   const driver2Client = createClient<Database>(SUPABASE_URL, SUPABASE_ANON_KEY, {
     auth: { persistSession: false, autoRefreshToken: false }
@@ -153,7 +153,7 @@ test('Driver Assignment Flow & Security Integrity', async (t) => {
     email: driver2Email,
     password
   })
-  assert.ifError(drv2SignInErr, 'Driver 2 must sign in successfully')
+  assert.equal(drv2SignInErr, null, 'Driver 2 must sign in successfully')
 
   const customerClient = createClient<Database>(SUPABASE_URL, SUPABASE_ANON_KEY, {
     auth: { persistSession: false, autoRefreshToken: false }
@@ -162,7 +162,7 @@ test('Driver Assignment Flow & Security Integrity', async (t) => {
     email: customerEmail,
     password
   })
-  assert.ifError(custSignInErr, 'Customer must sign in successfully')
+  assert.equal(custSignInErr, null, 'Customer must sign in successfully')
 
   // Setup Location, Vehicle, and Route
   const { data: locOrigin, error: locOriginErr } = await adminClient.from('locations').insert({

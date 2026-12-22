@@ -5,6 +5,94 @@
 
 ---
 
+# December 22, 2026 — Multi-Photo Bus Galleries, Bulk Schedule Deletion, Separate Cabin Seats (`C1+`), Route & Destination Management & Recurring Template Stop Times
+
+**Date**: December 22, 2026 (2026-12-22)  
+**Author**: Subinoy Nath  
+**Milestone**: Operator Fleet Cockpit Enhancements, Multi-Image Galleries, `C1` Separate Cabin Seat Numbering, Custom Route Deletion & Creation, Operator Destinations & Soft-Delete Constraint Fixes  
+**Files Modified**:
+- `supabase/migrations/20261222000001_vehicle_images_array.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261222000002_cabin_seat_numbers_c1.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261222000003_fix_routes_soft_delete_rls.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261222000004_operator_add_locations.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261222000005_routes_partial_unique_active.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261222000006_templates_partial_unique_active.sql` (new, applied to remote Supabase)
+- `frontend/src/lib/vehicleImages.ts` (new)
+- `frontend/src/components/common/VehicleGalleryModal.tsx` (new)
+- `frontend/src/components/operator/OperatorVehicleImageSlider.tsx` (new)
+- `frontend/src/components/operator/VehiclePhotoUploadField.tsx`
+- `frontend/src/components/operator/EditVehicleModal.tsx`
+- `frontend/src/components/operator/SeatLayoutEditor.tsx`
+- `frontend/src/components/operator/OperatorBookingsSection.tsx`
+- `frontend/src/components/booking/BusSeatMap.tsx`
+- `frontend/src/components/booking/SeatSelectionModal.tsx`
+- `frontend/src/lib/busSeatLayout.ts`
+- `frontend/src/lib/cachedPublicData.ts`
+- `frontend/src/app/actions.ts`
+- `frontend/src/app/HomeClient.tsx`
+- `frontend/src/app/operator/page.tsx`
+- `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/app/operator/fleet/FleetClient.tsx`
+- `frontend/src/types/database.types.ts`
+- `frontend/src/tests/busSeatLayout.test.ts`
+- `frontend/src/tests/driverAssignmentFlow.test.ts`
+
+## Overview
+Expanded operator fleet management and passenger browsing with bulk schedule deletion, multi-photo bus uploads and interactive galleries, separate `C1–C10` cabin seat numbering, custom route deletion and inline stop persistence, verified operator destination creation, recurring template station arrival times (with redundant Departure/Duration inputs removed), and partial unique index fixes so soft-deleted routes and templates can be re-created cleanly.
+
+## 1. Bulk Schedule Deletion in Operator Fleet Cockpit
+- **Server Actions** (`frontend/src/app/operator/fleet/actions.ts`):
+  - Updated `clearAllScheduledRuns(includeTemplates)` to enforce `requireOperator`, handle vehicle/template query errors, preserve the `clear_operator_schedules` RPC + soft-delete fallback, optionally soft-delete all active `recurring_schedule_templates`, and invalidate `schedules` and `broadcasts` cache tags.
+  - Added `deleteAllRecurringTemplates()` to soft-delete all active templates owned by the operator.
+- **UI & Confirmation Modal** (`frontend/src/app/operator/fleet/FleetClient.tsx`):
+  - Added **Delete All** buttons to both **Daily Departures** and **Recurring Templates** sub-tabs with a confirmation modal and optional checkbox to delete related runs/templates together.
+
+## 2. Multi-Photo Bus Uploads, Sliders & Public Lightbox Gallery
+- **Database & Helpers** (`supabase/migrations/20261222000001_vehicle_images_array.sql`, `frontend/src/lib/vehicleImages.ts`, `frontend/src/types/database.types.ts`):
+  - Added `public.vehicles.image_urls TEXT[]` (default `'{}'`, max 10 constraint), backfilled from existing `image_url`, and kept `image_url` synced with the cover photo (`image_urls[0]`).
+  - Added `getVehicleImages`, `parseImageUrlsJson`, `MAX_VEHICLE_IMAGES`, and `MAX_VEHICLE_IMAGE_BYTES`.
+- **Upload Actions** (`frontend/src/app/operator/fleet/actions.ts`):
+  - Added `uploadVehicleGalleryPhoto` (one photo per Server Action request to stay under Next.js's 4 MB body limit) and `cleanupUploadedVehiclePhotos` (scoped to `${user.id}/` for unsaved upload cleanup).
+  - Updated `upsertVehicle` and `updateVehicleDetails` to store ordered `image_urls`, keep `image_url` synced with the cover image, append random suffixes to filenames to prevent collisions, and delete removed Supabase Storage objects.
+- **Public & Operator Viewing** (`VehiclePhotoUploadField.tsx`, `EditVehicleModal.tsx`, `VehicleGalleryModal.tsx`, `OperatorVehicleImageSlider.tsx`, `FleetClient.tsx`, `operator/page.tsx`, `HomeClient.tsx`, `cachedPublicData.ts`, `actions.ts`):
+  - Upgraded `VehiclePhotoUploadField` for multi-file selection, **Set Cover**, **Remove**, **Remove All**, thumbnail grid, and left/right preview arrows with dot indicators.
+  - Added `OperatorVehicleImageSlider` with visible left/right arrows, dot indicators, and `1 / N` counter on operator dashboard and fleet cards.
+  - Added fullscreen `VehicleGalleryModal` (prev/next arrows, keyboard navigation, thumbnail strip) and wired it into **Book a Whole Bus** (inline carousel arrows with high-contrast styling), **Available Buses**, and **Track Bus Live** on the homepage.
+  - Included `image_urls` in public vehicle/schedule queries and bumped cache keys (`public-active-vehicles-v2`, `public-today-schedules-v4`).
+
+## 3. Separate Cabin Seat Numbering (`C1–C10`)
+- **Database RPC** (`supabase/migrations/20261222000002_cabin_seat_numbers_c1.sql`):
+  - Updated `book_specific_seats` to validate separate cabin seat IDs (`101–110` for `C1–C10`) against `vehicles.seat_layout->'cabin'` and deck seats (`1–100`) against `schedules.total_seats`, while keeping all existing auth, `seat_booking_enabled`, 10-minute cutoff, and row-locking checks intact.
+- **Layout Engine & UI** (`frontend/src/lib/busSeatLayout.ts`, `BusSeatMap.tsx`, `SeatLayoutEditor.tsx`, `SeatSelectionModal.tsx`, `OperatorBookingsSection.tsx`, `busSeatLayout.test.ts`):
+  - Added `CABIN_SEAT_ID_BASE` (`100`), `CABIN_SEAT_MAX_COUNT` (`10`), `isCabinSeatId`, `toCabinSeatId`, `fromCabinSeatId`, `formatSeatLabel`, and `compareSeatIds`.
+  - Validated cabin (`C1–C10`) and deck (`1–99`) separately so `C1, C2` and `1, 2` never collide; toggling or editing cabin seats no longer shifts deck seat numbers.
+  - Updated `SeatLayoutEditor` with `C`-prefixed cabin inputs and renamed row-table column headers from `C1..C5` to `Col 1..Col 5`.
+  - Formatted and sorted cabin seats first (`C1, C2, 1, 5`) across the bus map, booking modal, confirmation, WhatsApp link, `/bookings`, `/operator` table, and PDF manifest export.
+
+## 4. Custom Route Deletion, Destination Creation & Stops Persistence
+- **Route Soft-Delete RPC** (`supabase/migrations/20261222000003_fix_routes_soft_delete_rls.sql`, `actions.ts`, `FleetClient.tsx`):
+  - Added `SECURITY DEFINER` RPC `delete_operator_route(p_route_id)` to bypass the `SELECT` RLS conflict on soft-delete (`deleted_at = now(), is_active = false`), blocking deletion if active departures or recurring templates still use the route and deactivating route broadcasts.
+  - Added a **Delete** button and confirmation modal on owned custom routes in `/operator/fleet`.
+- **Add Destinations** (`supabase/migrations/20261222000004_operator_add_locations.sql`, `actions.ts`, `FleetClient.tsx`):
+  - Added `SECURITY DEFINER` RPC `operator_add_location(p_name, p_description)` for verified operators with case-insensitive duplicate checking and soft-delete restore.
+  - Added `addLocation` server action (invalidating the `locations` cache tag) and the **Add Destination** button/modal plus inline shortcuts inside the **Add Route** form.
+- **Route Stops Save Fix** (`actions.ts`, `FleetClient.tsx`):
+  - Updated `upsertRoute` to return `routeId` on insert/update and updated `handleRouteSubmit` to persist `newRouteStops` immediately via `upsertRouteStops`.
+
+## 5. Recurring Template Station Arrival Times
+- **Template Form & Cards** (`frontend/src/app/operator/fleet/FleetClient.tsx`):
+  - Added per-station **Station Arrival Times** inputs to the **Create Recurring Schedule Template** modal (matching Daily Departures), persisting `station_times` to `recurring_schedule_templates` and displaying configured stop times on each template card.
+  - Removed the redundant **Departure Time** and **Estimated Duration** inputs from the modal, deriving them automatically from Origin and Destination station times on submit (including overnight wraps).
+
+## 6. Soft-Delete Partial Unique Indexes & TypeScript Test Fix
+- **Partial Unique Indexes**:
+  - `supabase/migrations/20261222000005_routes_partial_unique_active.sql`: replaced `routes_origin_destination_unique` with `routes_origin_destination_unique_active WHERE deleted_at IS NULL` so deleted routes can be re-created.
+  - `supabase/migrations/20261222000006_templates_partial_unique_active.sql`: replaced `templates_vehicle_route_dep_uniq` with `templates_vehicle_route_dep_uniq_active WHERE deleted_at IS NULL` so deleted recurring templates can be re-created.
+- **Test Type Fix** (`frontend/src/tests/driverAssignmentFlow.test.ts`):
+  - Replaced 5 two-argument `assert.ifError(err, message)` calls with `assert.equal(err, null, message)` to fix pre-existing `TS2554` errors across `tsc --noEmit`.
+
+---
+
 # December 21, 2026 — Live Tracking Search, Charter Availability, Cabin Seats, Shared Bus Photo Upload & Polish
 
 **Date**: December 21, 2026 (2026-12-21)  

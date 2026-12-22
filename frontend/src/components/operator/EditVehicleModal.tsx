@@ -2,9 +2,13 @@
 
 import React, { useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { updateVehicleDetails } from '@/app/operator/fleet/actions'
-import { resolveStaticImage } from '@/lib/staticAssets'
-import VehiclePhotoUploadField from './VehiclePhotoUploadField'
+import {
+  cleanupUploadedVehiclePhotos,
+  updateVehicleDetails,
+  uploadVehicleGalleryPhoto,
+} from '@/app/operator/fleet/actions'
+import { getVehicleImages } from '@/lib/vehicleImages'
+import VehiclePhotoUploadField, { type VehiclePhotoItem } from './VehiclePhotoUploadField'
 
 interface EditVehicleModalProps {
   vehicle: {
@@ -13,6 +17,7 @@ interface EditVehicleModalProps {
     registration_number?: string | null
     features?: string | null
     image_url?: string | null
+    image_urls?: string[] | null
     is_active?: boolean | null
   }
   onClose: () => void
@@ -20,13 +25,6 @@ interface EditVehicleModalProps {
 }
 
 const FEATURE_PRESETS = ['AC', 'Non-AC', 'Luxury', 'Charging', 'Pushback Seats', 'WiFi']
-
-function getExistingImageSrc(url: string | null | undefined): string | null {
-  if (!url) return null
-  const resolved = resolveStaticImage(url)
-  if (!resolved) return null
-  return typeof resolved === 'string' ? resolved : resolved.src
-}
 
 export default function EditVehicleModal({
   vehicle,
@@ -38,13 +36,20 @@ export default function EditVehicleModal({
   const [features, setFeatures] = useState(vehicle.features || '')
   const [isActive, setIsActive] = useState(vehicle.is_active !== false)
 
-  const [selectedFile, setSelectedFile] = useState<File | null>(null)
-  const [removePhoto, setRemovePhoto] = useState(false)
+  const initialImageUrls = getVehicleImages(vehicle)
+  const [photoItems, setPhotoItems] = useState<VehiclePhotoItem[]>(() =>
+    initialImageUrls.map((url, idx) => ({
+      id: `existing-${idx}-${url}`,
+      previewUrl: url,
+      kind: 'existing',
+      remoteUrl: url,
+    }))
+  )
   const [photoError, setPhotoError] = useState<string | null>(null)
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null)
 
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
-  const existingImageSrc = getExistingImageSrc(vehicle.image_url)
 
   const toggleFeaturePreset = (preset: string) => {
     const parts = features
@@ -85,28 +90,60 @@ export default function EditVehicleModal({
 
     savingRef.current = true
     setSaving(true)
+    const newlyUploadedUrls: string[] = []
     try {
+      const newItemsCount = photoItems.filter((item) => item.kind === 'new' && item.file).length
+      let uploadedCount = 0
+      const finalImageUrls: string[] = []
+
+      for (const item of photoItems) {
+        if (item.kind === 'existing' && item.remoteUrl) {
+          finalImageUrls.push(item.remoteUrl)
+        } else if (item.kind === 'new' && item.file) {
+          uploadedCount += 1
+          setUploadProgress(`Uploading photo ${uploadedCount}/${newItemsCount}...`)
+          const uploadData = new FormData()
+          uploadData.set('vehicle_id', vehicle.id)
+          uploadData.set('photo', item.file)
+          const uploadRes = await uploadVehicleGalleryPhoto(uploadData)
+          if (!uploadRes.success || !uploadRes.publicUrl) {
+            if (newlyUploadedUrls.length > 0) {
+              await cleanupUploadedVehiclePhotos(newlyUploadedUrls)
+            }
+            toast.error(uploadRes.error || `Failed to upload "${item.file.name}".`)
+            return
+          }
+          newlyUploadedUrls.push(uploadRes.publicUrl)
+          finalImageUrls.push(uploadRes.publicUrl)
+        }
+      }
+
+      setUploadProgress(null)
       const formData = new FormData()
       formData.set('vehicle_id', vehicle.id)
       formData.set('name', name.trim())
       formData.set('registration_number', regNumber.trim())
       formData.set('features', features.trim())
       formData.set('is_active', String(isActive))
-      formData.set('remove_photo', String(removePhoto))
-      if (selectedFile) {
-        formData.set('photo', selectedFile)
-      }
+      formData.set('image_urls', JSON.stringify(finalImageUrls))
 
       const res = await updateVehicleDetails(formData)
       if (res.success) {
         toast.success(`Updated details for ${name.trim()}.`)
         onSaved()
       } else {
+        if (newlyUploadedUrls.length > 0) {
+          await cleanupUploadedVehiclePhotos(newlyUploadedUrls)
+        }
         toast.error(res.error || 'Failed to update bus details.')
       }
     } catch {
+      if (newlyUploadedUrls.length > 0) {
+        await cleanupUploadedVehiclePhotos(newlyUploadedUrls).catch(() => {})
+      }
       toast.error('Unexpected error while saving bus details.')
     } finally {
+      setUploadProgress(null)
       savingRef.current = false
       setSaving(false)
     }
@@ -148,16 +185,15 @@ export default function EditVehicleModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 bg-[#f8fafb]">
-          {/* Photo Upload + Exact 3:2 Frame Preview */}
+          {/* Multi-Photo Upload + Exact 3:2 Cover Frame Preview */}
           <VehiclePhotoUploadField
-            existingImageUrl={existingImageSrc}
+            existingImageUrls={initialImageUrls}
             altText={name || 'Bus preview'}
             disabled={saving}
-            onFileChange={(file, error) => {
-              setSelectedFile(file)
+            onItemsChange={(items, error) => {
+              setPhotoItems(items)
               setPhotoError(error)
             }}
-            onRemoveChange={setRemovePhoto}
           />
 
           {/* Name, Number & Status */}
@@ -269,7 +305,7 @@ export default function EditVehicleModal({
                 <span className="material-symbols-outlined animate-spin text-[18px]">
                   progress_activity
                 </span>
-                Processing...
+                {uploadProgress || 'Processing...'}
               </>
             ) : (
               <>

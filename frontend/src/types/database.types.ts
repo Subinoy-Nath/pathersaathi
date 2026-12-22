@@ -856,6 +856,7 @@ export type Database = {
           features: string | null
           id: string
           image_url: string | null
+          image_urls: string[]
           insurance_expiry_date: string | null
           is_active: boolean
           is_available: boolean
@@ -878,6 +879,7 @@ export type Database = {
           features?: string | null
           id?: string
           image_url?: string | null
+          image_urls?: string[]
           insurance_expiry_date?: string | null
           is_active?: boolean
           is_available?: boolean
@@ -900,6 +902,7 @@ export type Database = {
           features?: string | null
           id?: string
           image_url?: string | null
+          image_urls?: string[]
           insurance_expiry_date?: string | null
           is_active?: boolean
           is_available?: boolean
@@ -982,6 +985,14 @@ export type Database = {
       clear_operator_schedules: {
         Args: { p_vehicle_ids: string[] }
         Returns: number
+      }
+      delete_operator_route: {
+        Args: { p_route_id: string }
+        Returns: Json
+      }
+      operator_add_location: {
+        Args: { p_description?: string; p_name: string }
+        Returns: Json
       }
       delete_single_schedule_run: {
         Args: { p_schedule_id: string }

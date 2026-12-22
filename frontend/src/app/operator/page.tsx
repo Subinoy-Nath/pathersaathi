@@ -4,8 +4,8 @@ import { redirect } from 'next/navigation'
 import Link from 'next/link'
 import OperatorBookingsSection, { OperatorBookingRow } from '@/components/operator/OperatorBookingsSection'
 import LiveBookingsRefresher from '@/components/LiveBookingsRefresher'
-import Image from 'next/image'
-import { resolveStaticImage } from '@/lib/staticAssets'
+import OperatorVehicleImageSlider from '@/components/operator/OperatorVehicleImageSlider'
+import { getVehicleImages } from '@/lib/vehicleImages'
 import { getCachedAuthSession } from '@/lib/authServer'
 import { sanitizeFilterUuids } from '@/lib/inputValidation'
 
@@ -216,21 +216,19 @@ export default async function OperatorDashboard() {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                {vehicles.map(v => (
+                {vehicles.map(v => {
+                  const vehicleImages = getVehicleImages(v)
+                  return (
                   <div key={v.id} className="glass-card electric-glow p-5 rounded-xl border border-white/40 flex flex-col gap-4 group hover:-translate-y-1 transition-transform duration-300">
-                    <div className="w-full h-32 rounded-lg bg-[#e6e8e9] overflow-hidden relative flex items-center justify-center text-[#3f4945]">
-                      {v.image_url ? (
-                        <Image
-                          src={resolveStaticImage(v.image_url) || v.image_url}
-                          alt={v.name}
-                          fill
-                          sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 25vw"
-                          className="object-contain p-2 group-hover:scale-105 transition-transform duration-500"
-                        />
-                      ) : (
-                        <span className="material-symbols-outlined text-4xl">directions_bus</span>
-                      )}
-                    </div>
+                    <OperatorVehicleImageSlider
+                      name={v.name}
+                      registrationNumber={v.registration_number}
+                      seats={v.capacity_seats}
+                      features={v.features}
+                      images={vehicleImages}
+                      heightClassName="h-32"
+                      sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 25vw"
+                    />
                     <div className="space-y-1">
                       <h3 className="text-lg font-bold text-[#00342b]">{v.name}</h3>
                       <div className="flex items-center gap-2 text-[#3f4945]">
@@ -248,7 +246,8 @@ export default async function OperatorDashboard() {
                       </span>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </section>

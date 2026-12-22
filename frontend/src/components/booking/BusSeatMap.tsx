@@ -5,6 +5,7 @@ import {
   BusSeatCabin,
   CustomBusSeatLayout,
   customToBusSeatLayout,
+  formatSeatLabel,
   generateBusSeatLayout,
 } from '@/lib/busSeatLayout'
 
@@ -48,11 +49,12 @@ function SeatButton({
     ? 'bg-[#00affe]'
     : 'bg-[#004d40]/15 group-hover:bg-[#00affe]/50'
 
+  const seatLabel = formatSeatLabel(seatNumber)
   const label = isSold
-    ? `${labelPrefix} ${seatNumber} (Sold)`
+    ? `${labelPrefix} ${seatLabel} (Sold)`
     : isSelected
-    ? `${labelPrefix} ${seatNumber} (Selected)`
-    : `${labelPrefix} ${seatNumber} (Available)`
+    ? `${labelPrefix} ${seatLabel} (Selected)`
+    : `${labelPrefix} ${seatLabel} (Available)`
 
   return (
     <button
@@ -74,7 +76,7 @@ function SeatButton({
         className={`${compact ? 'w-4' : 'w-6'} h-1 rounded-full mb-0.5 transition-colors ${headrestClasses}`}
       />
       <span className={isSold ? 'line-through decoration-slate-500/70' : ''}>
-        {seatNumber}
+        {seatLabel}
       </span>
     </button>
   )
@@ -120,8 +122,8 @@ function CabinBlock({
 
   const rangeLabel =
     cabin.startSeat === cabin.endSeat
-      ? `${cabin.startSeat}`
-      : `${cabin.startSeat}–${cabin.endSeat}`
+      ? `C${cabin.startSeat}`
+      : `C${cabin.startSeat}–C${cabin.endSeat}`
 
   return (
     <div

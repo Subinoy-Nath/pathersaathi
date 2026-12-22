@@ -1,16 +1,63 @@
 export type CabinSide = 'front_left' | 'front_right'
 export type DoorCabinOrder = 'door_above_cabin' | 'door_below_cabin'
 
+export const CABIN_SEAT_ID_BASE = 100
+export const CABIN_SEAT_MAX_COUNT = 10
+
+export function isCabinSeatId(seatId: number): boolean {
+  return (
+    Number.isInteger(seatId) &&
+    seatId >= CABIN_SEAT_ID_BASE + 1 &&
+    seatId <= CABIN_SEAT_ID_BASE + CABIN_SEAT_MAX_COUNT
+  )
+}
+
+export function toCabinSeatId(cabinNumber: number): number {
+  return CABIN_SEAT_ID_BASE + cabinNumber
+}
+
+export function fromCabinSeatId(seatId: number): number {
+  return seatId - CABIN_SEAT_ID_BASE
+}
+
+/**
+ * Formats an internal numeric seat ID for user-facing display:
+ * - Cabin seat IDs (101..110) -> "C1".."C10"
+ * - Deck seat IDs (1..99) -> "1".."99"
+ */
+export function formatSeatLabel(seatId: number): string {
+  if (isCabinSeatId(seatId)) {
+    return `C${fromCabinSeatId(seatId)}`
+  }
+  return String(seatId)
+}
+
+/**
+ * Sorts seat IDs with cabin seats first (C1, C2, ...), followed by deck seats (1, 2, ...).
+ */
+export function compareSeatIds(a: number, b: number): number {
+  const aCabin = isCabinSeatId(a)
+  const bCabin = isCabinSeatId(b)
+  if (aCabin && !bCabin) return -1
+  if (!aCabin && bCabin) return 1
+  return a - b
+}
+
 export interface CabinConfig {
   enabled: boolean
+  /** Separate cabin seat start number (1 = C1, 2 = C2, ..., 10 = C10). */
   start_seat: number
+  /** Separate cabin seat end number (1 = C1, 2 = C2, ..., 10 = C10). */
   end_seat: number
   door_position_relative: DoorCabinOrder
 }
 
 export interface BusSeatCabin {
+  /** Internal booking IDs (101..110 corresponding to C1..C10). */
   seats: number[]
+  /** Display start number (1 = C1). */
   startSeat: number
+  /** Display end number (e.g. 2 = C2). */
   endSeat: number
   doorOrder: DoorCabinOrder
 }
@@ -164,6 +211,8 @@ export function defaultToCustomLayout(totalSeats: number): CustomBusSeatLayout {
 
 /**
  * Validates a CustomBusSeatLayout payload from client or database JSONB.
+ * Cabin seats (C1..C10) are validated separately from deck seats (1..99),
+ * so cabin C1, C2 and deck 1, 2 never collide.
  */
 export function validateCustomSeatLayout(raw: unknown): {
   valid: boolean
@@ -225,7 +274,7 @@ export function validateCustomSeatLayout(raw: unknown): {
     }
   }
 
-  const seen = new Set<number>()
+  const seenDeck = new Set<number>()
   const duplicates = new Set<number>()
   let seatCount = 0
   let maxSeatNumber = 0
@@ -264,18 +313,18 @@ export function validateCustomSeatLayout(raw: unknown): {
         typeof startSeat !== 'number' ||
         !Number.isInteger(startSeat) ||
         startSeat < 1 ||
-        startSeat > 99 ||
+        startSeat > CABIN_SEAT_MAX_COUNT ||
         typeof endSeat !== 'number' ||
         !Number.isInteger(endSeat) ||
         endSeat < 1 ||
-        endSeat > 99
+        endSeat > CABIN_SEAT_MAX_COUNT
       ) {
         return {
           valid: false,
           seatCount: 0,
           maxSeatNumber: 0,
           duplicateSeats: [],
-          error: 'Cabin seat range must use positive integers (1–99).',
+          error: `Cabin seat range must be between C1 and C${CABIN_SEAT_MAX_COUNT}.`,
         }
       }
       if (endSeat < startSeat) {
@@ -284,28 +333,11 @@ export function validateCustomSeatLayout(raw: unknown): {
           seatCount: 0,
           maxSeatNumber: 0,
           duplicateSeats: [],
-          error: 'Cabin end seat number must be greater than or equal to start seat number.',
-        }
-      }
-      if (endSeat - startSeat + 1 > 10) {
-        return {
-          valid: false,
-          seatCount: 0,
-          maxSeatNumber: 0,
-          duplicateSeats: [],
-          error: 'Cabin range can include at most 10 seats.',
+          error: 'Cabin end seat must be greater than or equal to start seat.',
         }
       }
 
-      for (let s = startSeat; s <= endSeat; s++) {
-        if (seen.has(s)) {
-          duplicates.add(s)
-        } else {
-          seen.add(s)
-        }
-        seatCount++
-        if (s > maxSeatNumber) maxSeatNumber = s
-      }
+      seatCount += endSeat - startSeat + 1
 
       cleanCabin = {
         enabled: true,
@@ -315,11 +347,17 @@ export function validateCustomSeatLayout(raw: unknown): {
       }
     } else {
       const safeStart =
-        typeof startSeat === 'number' && Number.isInteger(startSeat) && startSeat >= 1 && startSeat <= 99
+        typeof startSeat === 'number' &&
+        Number.isInteger(startSeat) &&
+        startSeat >= 1 &&
+        startSeat <= CABIN_SEAT_MAX_COUNT
           ? startSeat
           : 1
       const safeEnd =
-        typeof endSeat === 'number' && Number.isInteger(endSeat) && endSeat >= safeStart && endSeat <= 99
+        typeof endSeat === 'number' &&
+        Number.isInteger(endSeat) &&
+        endSeat >= safeStart &&
+        endSeat <= CABIN_SEAT_MAX_COUNT
           ? endSeat
           : safeStart
       cleanCabin = {
@@ -344,7 +382,11 @@ export function validateCustomSeatLayout(raw: unknown): {
     }
 
     const expectedLen = r.kind === 'standard' ? 4 : 5
-    if (r.cells.length < 1 || r.cells.length > expectedLen || (r.kind === 'standard' && r.cells.length !== 4)) {
+    if (
+      r.cells.length < 1 ||
+      r.cells.length > expectedLen ||
+      (r.kind === 'standard' && r.cells.length !== 4)
+    ) {
       return {
         valid: false,
         seatCount: 0,
@@ -372,10 +414,10 @@ export function validateCustomSeatLayout(raw: unknown): {
           error: `Row ${i + 1} contains an invalid seat number. Use positive integers (1–99) only.`,
         }
       }
-      if (seen.has(rawCell)) {
+      if (seenDeck.has(rawCell)) {
         duplicates.add(rawCell)
       } else {
-        seen.add(rawCell)
+        seenDeck.add(rawCell)
       }
       seatCount++
       if (rawCell > maxSeatNumber) maxSeatNumber = rawCell
@@ -402,7 +444,7 @@ export function validateCustomSeatLayout(raw: unknown): {
       seatCount,
       maxSeatNumber,
       duplicateSeats,
-      error: `Duplicate seat number${duplicateSeats.length === 1 ? '' : 's'}: ${duplicateSeats.join(', ')}. Every seat must have a unique integer.`,
+      error: `Duplicate deck seat number${duplicateSeats.length === 1 ? '' : 's'}: ${duplicateSeats.join(', ')}. Every deck seat must have a unique integer.`,
     }
   }
 
@@ -441,13 +483,13 @@ export function normalizeCustomSeatLayout(raw: unknown): CustomBusSeatLayout | n
 }
 
 /**
- * Expands an enabled CabinConfig into its ordered integer seat numbers.
+ * Expands an enabled CabinConfig into its internal booking seat IDs (101..110 for C1..C10).
  */
 export function getCabinSeatNumbers(cabin?: CabinConfig | null): number[] {
   if (!cabin || !cabin.enabled) return []
   const seats: number[] = []
   for (let s = cabin.start_seat; s <= cabin.end_seat; s++) {
-    seats.push(s)
+    seats.push(toCabinSeatId(s))
   }
   return seats
 }
@@ -509,21 +551,19 @@ export function customToBusSeatLayout(custom: CustomBusSeatLayout): BusSeatLayou
 }
 
 /**
- * Re-numbers all occupied seats sequentially 1..N (Cabin first if enabled, then deck rows).
+ * Re-numbers cabin seats separately starting at C1 (1..count) and
+ * deck rows separately starting at 1..M.
  */
 export function autoNumberCustomLayout(custom: CustomBusSeatLayout): CustomBusSeatLayout {
-  let next = 1
+  let nextDeck = 1
   let nextCabin: CabinConfig | undefined = custom.cabin
   if (custom.cabin?.enabled) {
     const rawCount = custom.cabin.end_seat - custom.cabin.start_seat + 1
-    const count = Math.max(1, Math.min(10, Number.isFinite(rawCount) ? rawCount : 1))
-    const start = next
-    const end = start + count - 1
-    next += count
+    const count = Math.max(1, Math.min(CABIN_SEAT_MAX_COUNT, Number.isFinite(rawCount) ? rawCount : 1))
     nextCabin = {
       ...custom.cabin,
-      start_seat: start,
-      end_seat: end,
+      start_seat: 1,
+      end_seat: count,
       door_position_relative: 'door_below_cabin',
     }
   }
@@ -535,7 +575,7 @@ export function autoNumberCustomLayout(custom: CustomBusSeatLayout): CustomBusSe
     ...(nextCabin ? { cabin: nextCabin } : {}),
     rows: custom.rows.map((row) => {
       if (row.kind === 'standard') {
-        const mapped = row.cells.map((c) => (c !== null ? next++ : null)) as [
+        const mapped = row.cells.map((c) => (c !== null ? nextDeck++ : null)) as [
           number | null,
           number | null,
           number | null,
@@ -545,7 +585,7 @@ export function autoNumberCustomLayout(custom: CustomBusSeatLayout): CustomBusSe
       }
       return {
         kind: 'last_row',
-        cells: row.cells.map((c) => (c !== null ? next++ : null)),
+        cells: row.cells.map((c) => (c !== null ? nextDeck++ : null)),
       }
     }),
   }
@@ -616,64 +656,26 @@ export function cascadeCustomLayoutFromCell(
 }
 
 /**
- * Updates the cabin config and, when valid and enabled, auto-updates all occupied
- * deck cells to continue sequentially from cabin.end_seat + 1.
+ * Updates the cabin config independently. Because cabin seats use separate
+ * C1..C10 numbering, deck row numbers are never shifted.
  */
 export function cascadeDeckFromCabin(
   custom: CustomBusSeatLayout,
   cabin: CabinConfig
 ): CustomBusSeatLayout {
-  const fixedCabin: CabinConfig = {
-    ...cabin,
-    door_position_relative: 'door_below_cabin',
-  }
-
-  const validRange =
-    fixedCabin.enabled &&
-    Number.isInteger(fixedCabin.start_seat) &&
-    Number.isInteger(fixedCabin.end_seat) &&
-    fixedCabin.start_seat >= 1 &&
-    fixedCabin.end_seat >= fixedCabin.start_seat &&
-    fixedCabin.end_seat <= 99 &&
-    fixedCabin.end_seat - fixedCabin.start_seat + 1 <= 10
-
-  if (!validRange) {
-    return {
-      ...custom,
-      door_position: 'front_left',
-      driver_position: 'front_right',
-      cabin: fixedCabin,
-    }
-  }
-
-  let next = fixedCabin.end_seat + 1
-  const nextRows = custom.rows.map((row): CustomSeatRow => {
-    if (row.kind === 'standard') {
-      const cells = row.cells.map((c) => (c !== null ? next++ : null)) as [
-        number | null,
-        number | null,
-        number | null,
-        number | null,
-      ]
-      return { kind: 'standard', cells }
-    }
-    return {
-      kind: 'last_row',
-      cells: row.cells.map((c) => (c !== null ? next++ : null)),
-    }
-  })
-
   return {
     ...custom,
     door_position: 'front_left',
     driver_position: 'front_right',
-    cabin: fixedCabin,
-    rows: nextRows,
+    cabin: {
+      ...cabin,
+      door_position_relative: 'door_below_cabin',
+    },
   }
 }
 
 /**
- * Extracts all seat numbers from a layout in visual order (cabin first, then deck rows).
+ * Extracts all seat IDs from a layout in visual order (cabin IDs 101..110 first, then deck 1..N).
  */
 export function getAllSeatNumbersFromLayout(layout: BusSeatLayout): number[] {
   const result: number[] = []
@@ -698,7 +700,7 @@ export function getAllSeatNumbersFromLayout(layout: BusSeatLayout): number[] {
 }
 
 /**
- * Validates and normalizes submitted integer seat numbers.
+ * Validates and normalizes submitted seat IDs (deck 1..99 and cabin 101..110 for C1..C10).
  */
 export function validateSelectedSeatNumbers(
   input: unknown,
@@ -724,31 +726,31 @@ export function validateSelectedSeatNumbers(
       return {
         valid: false,
         seats: [],
-        error: `Seat ${raw} does not exist on this bus layout.`,
+        error: `Seat ${formatSeatLabel(raw)} does not exist on this bus layout.`,
       }
     }
     if (!allowedSeats && maxSeatNumber !== undefined && raw > maxSeatNumber) {
       return {
         valid: false,
         seats: [],
-        error: `Seat ${raw} is invalid for a ${maxSeatNumber}-seat bus.`,
+        error: `Seat ${formatSeatLabel(raw)} is invalid for a ${maxSeatNumber}-seat bus.`,
       }
     }
     if (seen.has(raw)) {
-      return { valid: false, seats: [], error: `Duplicate seat number ${raw} selected.` }
+      return { valid: false, seats: [], error: `Duplicate seat ${formatSeatLabel(raw)} selected.` }
     }
     seen.add(raw)
     seats.push(raw)
   }
 
-  seats.sort((a, b) => a - b)
+  seats.sort(compareSeatIds)
   return { valid: true, seats }
 }
 
 /**
- * Formats an integer array of seat numbers for compact UI display.
+ * Formats an integer array of seat IDs for UI display (e.g. [1, 102, 101] -> "C1, C2, 1").
  */
 export function formatSeatNumbers(seats: number[] | null | undefined): string {
   if (!seats || seats.length === 0) return '—'
-  return [...seats].sort((a, b) => a - b).join(', ')
+  return [...seats].sort(compareSeatIds).map(formatSeatLabel).join(', ')
 }

@@ -68,7 +68,7 @@ export const getCachedActiveVehicles = unstable_cache(
       })
     )
   },
-  ['public-active-vehicles-v1'],
+  ['public-active-vehicles-v2'],
   { revalidate: 300, tags: ['vehicles'] }
 )
 
@@ -167,6 +167,7 @@ export async function fetchTodaySchedulesFresh(
         name,
         registration_number,
         image_url,
+        image_urls,
         features
       ),
       routes (
@@ -196,7 +197,7 @@ export async function fetchTodaySchedulesFresh(
  */
 export const getCachedTodaySchedulesRaw = unstable_cache(
   fetchTodaySchedulesFresh,
-  ['public-today-schedules-v3'],
+  ['public-today-schedules-v4'],
   { revalidate: 10, tags: ['schedules'] }
 )
 

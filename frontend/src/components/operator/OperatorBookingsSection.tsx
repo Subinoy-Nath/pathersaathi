@@ -5,7 +5,7 @@ import ClearHistoryButton from '@/components/ClearHistoryButton'
 import ExportBookingsButtons, { ExportableBookingRow } from '@/components/ExportBookingsButtons'
 import BookingActionButtons from '@/components/BookingActionButtons'
 import AnimatedTableBody from '@/components/AnimatedTableBody'
-import { formatSeatNumbers } from '@/lib/busSeatLayout'
+import { compareSeatIds, formatSeatNumbers } from '@/lib/busSeatLayout'
 
 export interface OperatorBookingRow {
   id: string
@@ -160,9 +160,12 @@ export default function OperatorBookingsSection({
       .map((f) => ({
         ...f,
         bookings: [...f.bookings].sort((a, b) => {
-          const seatA = a.seatNumbers?.[0] ?? 999
-          const seatB = b.seatNumbers?.[0] ?? 999
-          return seatA - seatB
+          const seatA = a.seatNumbers?.[0]
+          const seatB = b.seatNumbers?.[0]
+          if (seatA !== undefined && seatB !== undefined) return compareSeatIds(seatA, seatB)
+          if (seatA !== undefined) return -1
+          if (seatB !== undefined) return 1
+          return 0
         }),
       }))
       .sort((a, b) =>

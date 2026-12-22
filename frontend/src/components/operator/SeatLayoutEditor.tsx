@@ -3,6 +3,7 @@
 import React, { useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
+  CABIN_SEAT_MAX_COUNT,
   CabinConfig,
   CustomBusSeatLayout,
   CustomSeatRow,
@@ -67,26 +68,24 @@ export default function SeatLayoutEditor({
   )
 
   const cabinEnabled = Boolean(draft.cabin?.enabled)
-  const cabinHasDuplicate = useMemo(() => {
-    if (!draft.cabin?.enabled) return false
-    for (let s = draft.cabin.start_seat; s <= draft.cabin.end_seat; s++) {
-      if (duplicateSet.has(s)) return true
-    }
-    return false
-  }, [draft.cabin, duplicateSet])
+  const cabinRangeInvalid =
+    cabinEnabled &&
+    (!draft.cabin ||
+      !Number.isInteger(draft.cabin.start_seat) ||
+      !Number.isInteger(draft.cabin.end_seat) ||
+      draft.cabin.start_seat < 1 ||
+      draft.cabin.start_seat > CABIN_SEAT_MAX_COUNT ||
+      draft.cabin.end_seat < draft.cabin.start_seat ||
+      draft.cabin.end_seat > CABIN_SEAT_MAX_COUNT)
 
   const cabinSeatCount =
-    draft.cabin?.enabled &&
-    Number.isInteger(draft.cabin.start_seat) &&
-    Number.isInteger(draft.cabin.end_seat) &&
-    draft.cabin.start_seat >= 1 &&
-    draft.cabin.end_seat >= draft.cabin.start_seat
+    draft.cabin?.enabled && !cabinRangeInvalid
       ? draft.cabin.end_seat - draft.cabin.start_seat + 1
       : 0
 
   const toggleCabin = () => {
     if (draft.cabin?.enabled) {
-      const turnedOff = autoNumberCustomLayout({
+      setDraft({
         ...draft,
         door_position: 'front_left',
         driver_position: 'front_right',
@@ -97,17 +96,20 @@ export default function SeatLayoutEditor({
           door_position_relative: 'door_below_cabin',
         },
       })
-      setDraft(turnedOff)
       return
     }
     const nextStart =
-      draft.cabin?.start_seat && draft.cabin.start_seat >= 1
+      draft.cabin?.start_seat &&
+      draft.cabin.start_seat >= 1 &&
+      draft.cabin.start_seat <= CABIN_SEAT_MAX_COUNT
         ? draft.cabin.start_seat
         : 1
     const nextEnd =
-      draft.cabin?.end_seat && draft.cabin.end_seat >= nextStart
+      draft.cabin?.end_seat &&
+      draft.cabin.end_seat >= nextStart &&
+      draft.cabin.end_seat <= CABIN_SEAT_MAX_COUNT
         ? draft.cabin.end_seat
-        : Math.min(nextStart + 1, 99)
+        : Math.min(nextStart + 1, CABIN_SEAT_MAX_COUNT)
     const nextCabin: CabinConfig = {
       enabled: true,
       start_seat: nextStart,
@@ -297,7 +299,7 @@ export default function SeatLayoutEditor({
             <div className="bg-white rounded-2xl border border-[#bfc9c4]/40 overflow-hidden shadow-sm">
               <div className="px-4 py-3 bg-[#f2f4f5] border-b border-[#bfc9c4]/30 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#00342b]">
-                  1. Cabin Seats
+                  1. Cabin Seats (Separate: C1, C2, ...)
                 </h3>
               </div>
               <div className="p-4 space-y-2.5">
@@ -319,44 +321,43 @@ export default function SeatLayoutEditor({
                   {cabinEnabled && (
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       <span className="font-semibold text-[#3f4945]">Seats</span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={2}
-                        value={cabinStartRaw}
-                        onChange={(e) => updateCabinRange('start_seat', e.target.value)}
-                        aria-label="Cabin start seat number"
-                        placeholder="From"
-                        className={`w-12 h-8 text-center rounded-lg border font-bold text-xs tabular-nums outline-none transition ${
-                          cabinHasDuplicate || !draft.cabin?.start_seat
-                            ? 'border-red-500 bg-red-50 text-red-800 ring-1 ring-red-400'
-                            : 'border-[#004d40]/40 bg-[#f0f9f6] text-[#00342b] focus:border-[#00affe] focus:ring-2 focus:ring-[#00affe]/30'
-                        }`}
-                      />
-                      <span className="font-bold text-[#3f4945]">to</span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={2}
-                        value={cabinEndRaw}
-                        onChange={(e) => updateCabinRange('end_seat', e.target.value)}
-                        aria-label="Cabin end seat number"
-                        placeholder="To"
-                        className={`w-12 h-8 text-center rounded-lg border font-bold text-xs tabular-nums outline-none transition ${
-                          cabinHasDuplicate || !draft.cabin?.end_seat
-                            ? 'border-red-500 bg-red-50 text-red-800 ring-1 ring-red-400'
-                            : 'border-[#004d40]/40 bg-[#f0f9f6] text-[#00342b] focus:border-[#00affe] focus:ring-2 focus:ring-[#00affe]/30'
-                        }`}
-                      />
-                      {cabinSeatCount > 0 && cabinSeatCount <= 10 && (
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                            cabinHasDuplicate
-                              ? 'bg-red-100 text-red-700'
-                              : 'bg-[#e2f1ec] text-[#004d40]'
+                      <div className="inline-flex items-center rounded-lg border overflow-hidden border-[#004d40]/40 bg-[#f0f9f6]">
+                        <span className="pl-2 pr-0.5 text-xs font-extrabold text-[#004d40] select-none">C</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={2}
+                          value={cabinStartRaw}
+                          onChange={(e) => updateCabinRange('start_seat', e.target.value)}
+                          aria-label="Cabin start seat number (C-series)"
+                          placeholder="1"
+                          className={`w-9 h-8 text-center font-bold text-xs tabular-nums outline-none bg-transparent transition ${
+                            cabinRangeInvalid ? 'text-red-800 bg-red-50' : 'text-[#00342b]'
                           }`}
-                        >
-                          {cabinSeatCount} seat{cabinSeatCount === 1 ? '' : 's'}
+                        />
+                      </div>
+                      <span className="font-bold text-[#3f4945]">to</span>
+                      <div className="inline-flex items-center rounded-lg border overflow-hidden border-[#004d40]/40 bg-[#f0f9f6]">
+                        <span className="pl-2 pr-0.5 text-xs font-extrabold text-[#004d40] select-none">C</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={2}
+                          value={cabinEndRaw}
+                          onChange={(e) => updateCabinRange('end_seat', e.target.value)}
+                          aria-label="Cabin end seat number (C-series)"
+                          placeholder="2"
+                          className={`w-9 h-8 text-center font-bold text-xs tabular-nums outline-none bg-transparent transition ${
+                            cabinRangeInvalid ? 'text-red-800 bg-red-50' : 'text-[#00342b]'
+                          }`}
+                        />
+                      </div>
+                      {cabinSeatCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#e2f1ec] text-[#004d40]">
+                          {draft.cabin!.start_seat === draft.cabin!.end_seat
+                            ? `C${draft.cabin!.start_seat}`
+                            : `C${draft.cabin!.start_seat}–C${draft.cabin!.end_seat}`}{' '}
+                          ({cabinSeatCount} seat{cabinSeatCount === 1 ? '' : 's'})
                         </span>
                       )}
                     </div>
@@ -364,7 +365,7 @@ export default function SeatLayoutEditor({
                 </div>
                 {cabinEnabled && (
                   <p className="text-[11px] text-[#3f4945]">
-                    Updating the cabin range or any seat number auto-continues all following seats.
+                    Cabin seats are numbered separately (C1–C{CABIN_SEAT_MAX_COUNT}) and do not shift deck seat numbers (1, 2, ...).
                   </p>
                 )}
               </div>
@@ -413,11 +414,11 @@ export default function SeatLayoutEditor({
                     <tr className="bg-[#f8fafb] text-[10px] uppercase tracking-wider text-[#3f4945] border-b border-[#bfc9c4]/30">
                       <th className="py-2 px-3 text-left font-bold w-12">Row</th>
                       <th className="py-2 px-2 text-left font-bold w-24">Layout</th>
-                      <th className="py-2 px-1 text-center font-bold">C1</th>
-                      <th className="py-2 px-1 text-center font-bold">C2</th>
-                      <th className="py-2 px-1 text-center font-bold">Aisle / C3</th>
-                      <th className="py-2 px-1 text-center font-bold">C4</th>
-                      <th className="py-2 px-1 text-center font-bold">C5</th>
+                      <th className="py-2 px-1 text-center font-bold">Col 1</th>
+                      <th className="py-2 px-1 text-center font-bold">Col 2</th>
+                      <th className="py-2 px-1 text-center font-bold">Aisle / Col 3</th>
+                      <th className="py-2 px-1 text-center font-bold">Col 4</th>
+                      <th className="py-2 px-1 text-center font-bold">Col 5</th>
                       <th className="py-2 px-2 text-right font-bold w-24">Actions</th>
                     </tr>
                   </thead>

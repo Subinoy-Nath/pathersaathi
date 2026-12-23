@@ -5,17 +5,18 @@
 
 ---
 
-# December 23, 2026 — Operator-Scoped Destination Removal & Exclusive Driver Ownership
+# December 23, 2026 — Operator-Scoped Destination Removal, Exclusive Driver Ownership & Schedule Time Editing
 
 **Date**: December 23, 2026 (2026-12-23)  
 **Author**: Subinoy Nath  
-**Milestone**: Destination Ownership & Removal, Exclusive Driver-Operator Mapping, Driver Removal & Unassigned-Run Access Enforcement  
+**Milestone**: Destination Ownership & Removal, Exclusive Driver-Operator Mapping, Driver Removal, Unassigned-Run Access Enforcement & Post-Scheduling Time Editing  
 **Files Modified**:
 - `supabase/migrations/20261223000001_operator_delete_own_locations.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261223000002_driver_operator_exclusivity.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261223000003_assign_unassigned_drivers_to_support.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261223000004_driver_open_unassigned_runs.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261223000005_revoke_driver_unassigned_runs.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261223000006_operator_update_schedule_times.sql` (new, applied to remote Supabase)
 - `frontend/src/types/database.types.ts`
 - `frontend/src/lib/cachedPublicData.ts`
 - `frontend/src/app/HomeClient.tsx`
@@ -59,6 +60,14 @@ Enforced creator ownership on operator-added destinations so verified operators 
 - **Database Migrations** (`20261223000004_driver_open_unassigned_runs.sql`, `20261223000005_revoke_driver_unassigned_runs.sql`):
   - Superseded the interim unassigned-run access migration (`000004`) with `000005`, keeping the `FOR UPDATE` row lock in `driver_start_trip()` while strictly restricting `driver_is_allotted_to_schedule()` and `driver_start_trip()` to drivers explicitly assigned to the schedule or bus (`schedules.driver_id = auth.uid() OR vehicles.assigned_driver_id = auth.uid()`) under their own operator (`u.operator_id = v.owner_id`).
   - Kept Driver Portal (`/driver`) and Trip HUD strictly scoped so drivers never see unassigned buses or unassigned runs, while homepage **Active & Upcoming Runs** and operator **Daily Departures** continue displaying scheduled buses regardless of driver assignment.
+
+## 4. Post-Scheduling Time Editing with Automatic Run Propagation
+- **Database Migration** (`supabase/migrations/20261223000006_operator_update_schedule_times.sql`):
+  - Added atomic `SECURITY DEFINER` RPC `operator_update_schedule_times(p_schedule_id, p_template_id, p_station_times, p_apply_to_series)` enforcing operator role and vehicle/template ownership with `FOR UPDATE` locks.
+  - Validates and normalizes `HH:MM` station times, recomputes duration with overnight wraparound (`+1440` mins), updates the template and all already-scheduled non-finalized runs (`scheduled`, `boarding`, `paused`) on each run's own `Asia/Kolkata` (IST) date, leaves `in_transit`/`completed`/`cancelled` runs untouched, and handles `unique_violation` conflicts cleanly.
+- **Types, Server Action & Fleet UI** (`frontend/src/types/database.types.ts`, `frontend/src/app/operator/fleet/actions.ts`, `frontend/src/app/operator/fleet/FleetClient.tsx`):
+  - Added `updateScheduleTimes()` server action invalidating the `schedules` cache tag and revalidating `/operator/fleet`, `/operator`, and `/`.
+  - Added **Edit Times** buttons on **Recurring Templates** cards and **Time** buttons on `scheduled`/`paused` **Daily Departures** rows, opening an **Edit Times** modal (`z-[60]`) with per-station time pickers, live duration preview (including `(+1 day)`), a default-checked series-update checkbox, and inline error feedback.
 
 ---
 

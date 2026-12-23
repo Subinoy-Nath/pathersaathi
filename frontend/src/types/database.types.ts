@@ -1052,6 +1052,15 @@ export type Database = {
         Args: { p_driver_id: string }
         Returns: Json
       }
+      operator_update_schedule_times: {
+        Args: {
+          p_apply_to_series?: boolean
+          p_schedule_id?: string
+          p_station_times: Json
+          p_template_id?: string
+        }
+        Returns: Json
+      }
       purge_stale_trip_locations: {
         Args: { p_retention_days?: number }
         Returns: number

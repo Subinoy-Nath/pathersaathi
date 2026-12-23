@@ -1332,6 +1332,104 @@ export async function createRecurringScheduleTemplate(
 }
 
 /**
+ * Updates station/departure/arrival times for a recurring schedule template or a single schedule run.
+ * When updating a template (or a run with applyToSeries=true), atomically updates all already
+ * scheduled non-finalized runs (scheduled, boarding, paused) belonging to that template in IST.
+ */
+export async function updateScheduleTimes(payload: {
+  scheduleId?: string | null
+  templateId?: string | null
+  stationTimes: Array<{ name: string; stop_order: number; time: string }>
+  applyToSeries?: boolean
+}) {
+  const scheduleId = payload.scheduleId?.trim() || null
+  const templateId = payload.templateId?.trim() || null
+
+  if (!scheduleId && !templateId) {
+    return { success: false, error: 'A schedule or recurring template is required.' }
+  }
+  if (scheduleId && !UUID_REGEX.test(scheduleId)) {
+    return { success: false, error: 'Invalid schedule ID.' }
+  }
+  if (templateId && !UUID_REGEX.test(templateId)) {
+    return { success: false, error: 'Invalid template ID.' }
+  }
+
+  if (!Array.isArray(payload.stationTimes) || payload.stationTimes.length < 2) {
+    return { success: false, error: 'At least origin and destination times are required.' }
+  }
+
+  const normalizedTimes: Array<{ name: string; stop_order: number; time: string }> = []
+  for (let i = 0; i < payload.stationTimes.length; i++) {
+    const st = payload.stationTimes[i]
+    const cleanName = sanitizePlainText(st?.name, 100) || `Stop ${i + 1}`
+    const rawTime = String(st?.time || '').trim()
+    if (!/^\d{1,2}:\d{2}$/.test(rawTime)) {
+      return { success: false, error: `Please enter a valid time (HH:MM) for "${cleanName}".` }
+    }
+    const [h, m] = rawTime.split(':').map(Number)
+    if (h < 0 || h > 23 || m < 0 || m > 59) {
+      return { success: false, error: `Time for "${cleanName}" must be between 00:00 and 23:59.` }
+    }
+    normalizedTimes.push({
+      name: cleanName,
+      stop_order: typeof st.stop_order === 'number' ? st.stop_order : i,
+      time: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+    })
+  }
+
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('operator_update_schedule_times', {
+    p_schedule_id: scheduleId || undefined,
+    p_template_id: templateId || undefined,
+    p_station_times: normalizedTimes as unknown as Json,
+    p_apply_to_series: payload.applyToSeries !== false,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to update schedule times. Please try again.',
+        'updateScheduleTimes:rpc'
+      ),
+    }
+  }
+
+  const result = rpcData as {
+    success?: boolean
+    error?: string
+    message?: string
+    updated_runs?: number
+    updated_template?: boolean
+  } | null
+
+  if (!result?.success) {
+    return {
+      success: false,
+      error: result?.error || 'Failed to update schedule times. Please try again.',
+    }
+  }
+
+  updateTag('schedules')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/')
+  return {
+    success: true,
+    updatedRuns: result.updated_runs ?? 0,
+    updatedTemplate: Boolean(result.updated_template),
+    message: result.message || 'Schedule times updated successfully.',
+  }
+}
+
+/**
  * Toggles template pause/active status.
  */
 export async function toggleTemplateStatus(templateId: string, isPaused?: boolean, pauseReason?: string) {

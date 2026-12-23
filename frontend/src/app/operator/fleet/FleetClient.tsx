@@ -10,6 +10,7 @@ import {
   addLocation,
   deleteLocation,
   upsertSchedule,
+  updateScheduleTimes,
   upsertRouteStops,
   createRecurringScheduleTemplate,
   toggleTemplateStatus,
@@ -91,6 +92,43 @@ const PRESET_REASONS = [
   'Other (Custom reason)',
 ]
 
+function toIstHHMM(value?: string | null): string {
+  if (!value) return ''
+  const trimmed = value.trim()
+  if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(trimmed)) {
+    const [h, m] = trimmed.split(':')
+    return `${String(Number(h)).padStart(2, '0')}:${m}`
+  }
+  const dt = new Date(trimmed)
+  if (isNaN(dt.getTime())) return ''
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(dt)
+}
+
+function addMinutesToHHMM(hhmm: string, mins: number): string {
+  if (!/^\d{2}:\d{2}$/.test(hhmm)) return ''
+  const [h, m] = hhmm.split(':').map(Number)
+  const total = ((h * 60 + m + mins) % 1440 + 1440) % 1440
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+}
+
+function computeDurationInfo(times: Array<{ time: string }>): { mins: number; overnight: boolean } | null {
+  if (times.length < 2) return null
+  const first = times[0].time
+  const last = times[times.length - 1].time
+  if (!/^\d{2}:\d{2}$/.test(first) || !/^\d{2}:\d{2}$/.test(last)) return null
+  const [fh, fm] = first.split(':').map(Number)
+  const [lh, lm] = last.split(':').map(Number)
+  let diff = (lh * 60 + lm) - (fh * 60 + fm)
+  const overnight = diff <= 0
+  if (overnight) diff += 1440
+  return { mins: diff, overnight }
+}
+
 export default function FleetClient({
   vehicles,
   ownedRoutes,
@@ -133,6 +171,18 @@ export default function FleetClient({
   const [showTemplateModal, setShowTemplateModal] = useState(false)
   const [deleteAllModalMode, setDeleteAllModalMode] = useState<'runs' | 'templates' | null>(null)
   const [deleteAllIncludeRelated, setDeleteAllIncludeRelated] = useState(false)
+
+  // Edit schedule / template times modal state
+  const [editTimesTarget, setEditTimesTarget] = useState<{
+    scheduleId?: string | null
+    templateId?: string | null
+    hasTemplateSeries: boolean
+    vehicleName: string
+    routeLabel: string
+    stationTimes: Array<{ name: string; stop_order: number; time: string }>
+    applyToSeries: boolean
+  } | null>(null)
+  const [editTimesError, setEditTimesError] = useState<string | null>(null)
 
   // ── Intermediate stops state ──────────────────────────────────────────────
   // Stops being built in the "Add Route" form
@@ -775,6 +825,100 @@ export default function FleetClient({
     setLoading(false)
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const openEditTemplateTimes = (t: any) => {
+    const originName = t.routes?.origin?.name || 'Origin'
+    const destName = t.routes?.destination?.name || 'Destination'
+    const depHHMM = toIstHHMM(t.departure_time)
+    const arrHHMM = addMinutesToHHMM(depHHMM, Number(t.estimated_duration_mins) || 60)
+
+    const stations = Array.isArray(t.station_times) && t.station_times.length >= 2
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ? t.station_times.map((st: any, idx: number) => ({
+          name: st.name || `Stop ${idx + 1}`,
+          stop_order: typeof st.stop_order === 'number' ? st.stop_order : idx,
+          time: toIstHHMM(st.time),
+        }))
+      : [
+          { name: originName, stop_order: 0, time: depHHMM },
+          { name: destName, stop_order: 1, time: arrHHMM },
+        ]
+
+    setEditTimesError(null)
+    setEditTimesTarget({
+      templateId: t.id,
+      scheduleId: null,
+      hasTemplateSeries: true,
+      vehicleName: t.vehicles?.name || 'Bus',
+      routeLabel: `${originName} → ${destName}`,
+      stationTimes: stations,
+      applyToSeries: true,
+    })
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const openEditScheduleTimes = (s: any) => {
+    const originName = s.routes?.origin?.name || 'Origin'
+    const destName = s.routes?.destination?.name || 'Destination'
+    const depHHMM = toIstHHMM(s.departure_time)
+    const arrHHMM = toIstHHMM(s.arrival_time)
+
+    const stations = Array.isArray(s.station_times) && s.station_times.length >= 2
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ? s.station_times.map((st: any, idx: number) => ({
+          name: st.name || `Stop ${idx + 1}`,
+          stop_order: typeof st.stop_order === 'number' ? st.stop_order : idx,
+          time: toIstHHMM(st.time),
+        }))
+      : [
+          { name: originName, stop_order: 0, time: depHHMM },
+          { name: destName, stop_order: 1, time: arrHHMM },
+        ]
+
+    setEditTimesError(null)
+    setEditTimesTarget({
+      scheduleId: s.id,
+      templateId: null,
+      hasTemplateSeries: Boolean(s.template_id),
+      vehicleName: s.vehicles?.name || 'Bus',
+      routeLabel: `${originName} → ${destName}`,
+      stationTimes: stations,
+      applyToSeries: Boolean(s.template_id),
+    })
+  }
+
+  const handleSaveEditTimes = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editTimesTarget) return
+    setEditTimesError(null)
+
+    if (editTimesTarget.stationTimes.some((st) => !/^\d{2}:\d{2}$/.test(st.time))) {
+      setEditTimesError('Please enter a valid time for every station.')
+      return
+    }
+
+    setLoading(true)
+    try {
+      const res = await updateScheduleTimes({
+        scheduleId: editTimesTarget.scheduleId,
+        templateId: editTimesTarget.templateId,
+        stationTimes: editTimesTarget.stationTimes,
+        applyToSeries: editTimesTarget.applyToSeries,
+      })
+      if (res.success) {
+        setEditTimesTarget(null)
+        setEditTimesError(null)
+        setResult({ success: true, message: res.message })
+        router.refresh()
+      } else {
+        setEditTimesError(res.error || 'Failed to update schedule times.')
+      }
+    } catch {
+      setEditTimesError('Failed to update schedule times. Please try again.')
+    }
+    setLoading(false)
+  }
+
   const handleToggleTemplate = async (templateId: string, currentPaused: boolean) => {
     setLoading(true)
     setResult(null)
@@ -1286,21 +1430,34 @@ export default function FleetClient({
                       </div>
 
                       {/* Card actions */}
-                      <div className="flex items-center justify-between pt-3 border-t border-[#bfc9c4]/20">
-                        <button
-                          onClick={() => handleToggleTemplate(t.id, isPaused)}
-                          disabled={loading}
-                          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed ${
-                            isPaused
-                              ? 'bg-[#00affe] text-white hover:bg-[#009ae0] shadow-sm'
-                              : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
-                          }`}
-                        >
-                          <span className={`material-symbols-outlined text-[16px] ${loading ? 'animate-spin' : ''}`}>
-                            {loading ? 'progress_activity' : isPaused ? 'play_arrow' : 'pause'}
-                          </span>
-                          {loading ? 'Processing...' : isPaused ? 'Resume Template' : 'Pause Template'}
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#bfc9c4]/20">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditTemplateTimes(t)}
+                            disabled={loading}
+                            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#e6f5ff] text-[#006493] hover:bg-[#d1ecff] border border-[#00affe]/30 transition-all flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
+                            title="Edit station times and update all already scheduled runs"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">schedule</span>
+                            Edit Times
+                          </button>
+
+                          <button
+                            onClick={() => handleToggleTemplate(t.id, isPaused)}
+                            disabled={loading}
+                            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed ${
+                              isPaused
+                                ? 'bg-[#00affe] text-white hover:bg-[#009ae0] shadow-sm'
+                                : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                            }`}
+                          >
+                            <span className={`material-symbols-outlined text-[16px] ${loading ? 'animate-spin' : ''}`}>
+                              {loading ? 'progress_activity' : isPaused ? 'play_arrow' : 'pause'}
+                            </span>
+                            {loading ? 'Processing...' : isPaused ? 'Resume Template' : 'Pause Template'}
+                          </button>
+                        </div>
 
                         <button
                           onClick={() => handleDeleteTemplate(t.id)}
@@ -1701,6 +1858,19 @@ export default function FleetClient({
                             <td className="px-0 lg:px-2 xl:px-3 py-3 lg:py-3.5 text-left lg:text-center block lg:table-cell">
                               <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Actions</div>
                               <div className="flex items-center justify-start lg:justify-center gap-1.5">
+                                {(isScheduled || isPaused) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditScheduleTimes(s)}
+                                    disabled={loading}
+                                    className="px-2 py-1.5 rounded-lg text-[11px] font-bold bg-[#e6f5ff] text-[#006493] hover:bg-[#d1ecff] border border-[#00affe]/30 transition flex items-center gap-1 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
+                                    title="Edit departure & station times"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">schedule</span>
+                                    Time
+                                  </button>
+                                )}
+
                                 {isScheduled && (
                                   <button
                                     onClick={() => setSelectedScheduleToPause(s)}
@@ -3288,6 +3458,183 @@ export default function FleetClient({
                   {loading ? 'progress_activity' : 'add_location_alt'}
                 </span>
                 {loading ? 'Adding...' : 'Add Destination'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editTimesTarget && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-times-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !loading) {
+              setEditTimesTarget(null)
+              setEditTimesError(null)
+            }
+          }}
+        >
+          <form
+            onSubmit={handleSaveEditTimes}
+            className="bg-white rounded-3xl max-w-lg w-full p-6 md:p-8 shadow-2xl border border-white/60 space-y-5 my-8 animate-scaleUp"
+          >
+            <div className="flex items-start justify-between border-b border-[#bfc9c4]/20 pb-4">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-[#006493] bg-[#e6f5ff] border border-[#00affe]/30 px-3 py-1 rounded-full inline-flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">schedule</span>
+                  {editTimesTarget.templateId ? 'Edit Template Times' : 'Edit Schedule Times'}
+                </span>
+                <h3 id="edit-times-title" className="text-xl font-bold text-[#00342b] mt-2">
+                  {editTimesTarget.vehicleName}
+                </h3>
+                <p className="text-xs font-semibold text-[#3f4945] mt-0.5">
+                  {editTimesTarget.routeLabel} (IST)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditTimesTarget(null)
+                  setEditTimesError(null)
+                }}
+                disabled={loading}
+                aria-label="Close edit times dialog"
+                className="p-1.5 rounded-full hover:bg-gray-100 text-[#707975] hover:text-[#191c1d] transition disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            {editTimesError && (
+              <div
+                role="alert"
+                className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-800 flex items-start gap-2"
+              >
+                <span className="material-symbols-outlined text-[16px] shrink-0">error</span>
+                <span>{editTimesError}</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                  Station Times
+                </p>
+                {(() => {
+                  const info = computeDurationInfo(editTimesTarget.stationTimes)
+                  if (!info) return null
+                  return (
+                    <span className="text-[11px] font-bold text-[#004d40] bg-[#e2f1ec] px-2.5 py-0.5 rounded-full">
+                      Duration: {info.mins} min{info.overnight ? ' (+1 day)' : ''}
+                    </span>
+                  )
+                })()}
+              </div>
+
+              <div className="bg-[#f8fafb] rounded-2xl border border-[#bfc9c4]/30 divide-y divide-[#bfc9c4]/20 overflow-hidden max-h-72 overflow-y-auto">
+                {editTimesTarget.stationTimes.map((st, idx) => {
+                  const isFirst = idx === 0
+                  const isLast = idx === editTimesTarget.stationTimes.length - 1
+                  return (
+                    <div key={`${st.stop_order}-${idx}`} className="flex items-center gap-3 px-4 py-3">
+                      <span
+                        className={`material-symbols-outlined text-[18px] shrink-0 ${
+                          isFirst ? 'text-[#00342b]' : isLast ? 'text-[#00affe]' : 'text-[#707975]'
+                        }`}
+                      >
+                        {isFirst ? 'trip_origin' : isLast ? 'location_on' : 'radio_button_unchecked'}
+                      </span>
+                      <span className={`flex-1 text-sm min-w-0 truncate ${isFirst || isLast ? 'font-bold text-[#191c1d]' : 'font-semibold text-[#3f4945]'}`}>
+                        {st.name}
+                        {isFirst && (
+                          <span className="ml-1.5 text-[10px] font-bold uppercase text-[#00342b] bg-[#afefdd] px-1.5 py-0.5 rounded-full">
+                            Origin
+                          </span>
+                        )}
+                        {isLast && (
+                          <span className="ml-1.5 text-[10px] font-bold uppercase text-[#006493] bg-[#cae6ff] px-1.5 py-0.5 rounded-full">
+                            Destination
+                          </span>
+                        )}
+                      </span>
+                      <input
+                        type="time"
+                        required
+                        value={st.time}
+                        onChange={(e) => {
+                          const nextVal = e.target.value
+                          setEditTimesTarget((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  stationTimes: prev.stationTimes.map((item, i) =>
+                                    i === idx ? { ...item, time: nextVal } : item
+                                  ),
+                                }
+                              : prev
+                          )
+                        }}
+                        className="border border-[#bfc9c4] bg-white rounded-xl px-3 py-2 text-sm font-mono font-bold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] w-36 shrink-0"
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+
+              {editTimesTarget.templateId ? (
+                <p className="text-xs text-[#004d40] bg-[#f0f9f6] border border-[#004d40]/20 rounded-xl px-3.5 py-2.5 flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">sync</span>
+                  <span>
+                    Saving will update this recurring template and automatically update all already scheduled upcoming runs for it.
+                  </span>
+                </p>
+              ) : editTimesTarget.hasTemplateSeries ? (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#f0f9f6] border border-[#004d40]/20 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editTimesTarget.applyToSeries}
+                    onChange={(e) =>
+                      setEditTimesTarget((prev) =>
+                        prev ? { ...prev, applyToSeries: e.target.checked } : prev
+                      )
+                    }
+                    className="mt-0.5 accent-[#00342b] w-4 h-4 rounded"
+                  />
+                  <span className="text-xs text-[#00342b] font-semibold leading-relaxed">
+                    Also update the recurring template and all already scheduled upcoming runs for this bus
+                  </span>
+                </label>
+              ) : (
+                <p className="text-xs text-[#707975]">
+                  Updates departure, arrival, and station arrival times for this scheduled run.
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-3 pt-4 border-t border-[#bfc9c4]/20">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditTimesTarget(null)
+                  setEditTimesError(null)
+                }}
+                disabled={loading}
+                className="px-5 py-2.5 rounded-xl border border-[#bfc9c4] text-sm font-semibold text-[#3f4945] hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={loading || editTimesTarget.stationTimes.some((st) => !st.time)}
+                className="bg-[#00342b] hover:bg-[#065043] text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                  {loading ? 'progress_activity' : 'save'}
+                </span>
+                {loading ? 'Updating...' : 'Save Times'}
               </button>
             </div>
           </form>

@@ -8,6 +8,7 @@ import {
   upsertRoute,
   deleteRoute,
   addLocation,
+  deleteLocation,
   upsertSchedule,
   upsertRouteStops,
   createRecurringScheduleTemplate,
@@ -23,6 +24,7 @@ import {
   assignDriverToTemplate,
   assignDriverToVehicle,
   addDriverAccount,
+  removeDriver,
   toggleVehicleSeatBooking,
   uploadVehicleGalleryPhoto,
   cleanupUploadedVehiclePhotos
@@ -61,6 +63,7 @@ type FleetClientProps = {
   allRoutes: any[]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   locations: any[]
+  ownedLocationIds?: string[]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   templates: any[]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -94,6 +97,7 @@ export default function FleetClient({
   globalRoutes,
   allRoutes,
   locations,
+  ownedLocationIds = [],
   templates,
   schedules,
   drivers = [],
@@ -111,7 +115,15 @@ export default function FleetClient({
   // Modals & forms state
   const [showVehicleForm, setShowVehicleForm] = useState(false)
   const [showAddDriverForm, setShowAddDriverForm] = useState(false)
+  const [driverToDelete, setDriverToDelete] = useState<DriverUser | null>(null)
+  const [deleteDriverError, setDeleteDriverError] = useState<string | null>(null)
+  const [removedDriverIds, setRemovedDriverIds] = useState<string[]>([])
   const [allottingVehicleId, setAllottingVehicleId] = useState<string | null>(null)
+
+  const activeDrivers = useMemo(
+    () => drivers.filter((d) => !removedDriverIds.includes(d.id)),
+    [drivers, removedDriverIds]
+  )
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [editingLayoutVehicle, setEditingLayoutVehicle] = useState<any | null>(null)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -136,19 +148,45 @@ export default function FleetClient({
   const [newLocationDesc, setNewLocationDesc] = useState('')
   const [addLocationError, setAddLocationError] = useState<string | null>(null)
   const [extraLocations, setExtraLocations] = useState<Array<{ id: string; name: string; description?: string | null }>>([])
+  const [addedOwnedLocationIds, setAddedOwnedLocationIds] = useState<string[]>([])
+  const [removedLocationIds, setRemovedLocationIds] = useState<string[]>([])
+  const [locationToDelete, setLocationToDelete] = useState<{ id: string; name: string } | null>(null)
+  const [deleteLocationError, setDeleteLocationError] = useState<string | null>(null)
+
+  const removedLocationIdSet = useMemo(() => new Set(removedLocationIds), [removedLocationIds])
+
+  const ownedLocationIdSet = useMemo(() => {
+    const set = new Set<string>(ownedLocationIds)
+    for (const id of addedOwnedLocationIds) {
+      set.add(id)
+    }
+    for (const id of removedLocationIds) {
+      set.delete(id)
+    }
+    return set
+  }, [ownedLocationIds, addedOwnedLocationIds, removedLocationIds])
 
   const availableLocations = useMemo(() => {
     const map = new Map<string, { id: string; name: string; description?: string | null }>()
     for (const loc of locations || []) {
-      map.set(loc.id, loc)
+      if (!removedLocationIdSet.has(loc.id)) {
+        map.set(loc.id, loc)
+      }
     }
     for (const loc of extraLocations) {
-      map.set(loc.id, loc)
+      if (!removedLocationIdSet.has(loc.id)) {
+        map.set(loc.id, loc)
+      }
     }
     return Array.from(map.values()).sort((a, b) =>
       (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
     )
-  }, [locations, extraLocations])
+  }, [locations, extraLocations, removedLocationIdSet])
+
+  const ownedLocations = useMemo(
+    () => availableLocations.filter((loc) => ownedLocationIdSet.has(loc.id)),
+    [availableLocations, ownedLocationIdSet]
+  )
   // ──────────────────────────────────────────────────────────────────────────
 
   // Pause run modal state
@@ -368,11 +406,53 @@ export default function FleetClient({
       const res = await addDriverAccount(formData)
       setResult(res)
       if (res.success) {
+        if (res.driverId) {
+          setRemovedDriverIds((prev) => prev.filter((id) => id !== res.driverId))
+        }
         setShowAddDriverForm(false)
         router.refresh()
       }
     } catch {
       setResult({ error: 'An unexpected error occurred while adding driver.' })
+    }
+    setLoading(false)
+  }
+
+  const handleConfirmDeleteDriver = async () => {
+    if (!driverToDelete) return
+    const target = driverToDelete
+    setLoading(true)
+    setDeleteDriverError(null)
+    try {
+      const res = await removeDriver(target.id)
+      if (res.success) {
+        setRemovedDriverIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]))
+        setTemplateDrivers((prev) => {
+          const next = { ...prev }
+          for (const key of Object.keys(next)) {
+            if (next[key] === target.id) next[key] = null
+          }
+          return next
+        })
+        setScheduleDrivers((prev) => {
+          const next = { ...prev }
+          for (const key of Object.keys(next)) {
+            if (next[key] === target.id) next[key] = null
+          }
+          return next
+        })
+        if (templateDriverId === target.id) {
+          setTemplateDriverId('')
+        }
+        setDriverToDelete(null)
+        setDeleteDriverError(null)
+        setResult({ success: true, message: res.message })
+        router.refresh()
+      } else {
+        setDeleteDriverError(res.error || 'Failed to remove driver.')
+      }
+    } catch {
+      setDeleteDriverError('Failed to remove driver. Please try again.')
     }
     setLoading(false)
   }
@@ -457,6 +537,8 @@ export default function FleetClient({
       const res = await addLocation(formData)
       if (res.success && res.location) {
         const added = res.location
+        setRemovedLocationIds((prev) => prev.filter((id) => id !== added.id))
+        setAddedOwnedLocationIds((prev) => (prev.includes(added.id) ? prev : [...prev, added.id]))
         setExtraLocations((prev) => [...prev.filter((l) => l.id !== added.id), added])
         setNewLocationName('')
         setNewLocationDesc('')
@@ -468,6 +550,32 @@ export default function FleetClient({
       }
     } catch {
       setAddLocationError('Failed to add destination. Please try again.')
+    }
+    setLoading(false)
+  }
+
+  const handleConfirmDeleteLocation = async () => {
+    if (!locationToDelete) return
+    const target = locationToDelete
+    setLoading(true)
+    setDeleteLocationError(null)
+    try {
+      const res = await deleteLocation(target.id)
+      if (res.success) {
+        setRemovedLocationIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]))
+        setAddedOwnedLocationIds((prev) => prev.filter((id) => id !== target.id))
+        setExtraLocations((prev) => prev.filter((l) => l.id !== target.id))
+        setNewRouteStops((prev) => prev.filter((s) => s.location_id !== target.id))
+        setEditingStops((prev) => prev.filter((s) => s.location_id !== target.id))
+        setLocationToDelete(null)
+        setDeleteLocationError(null)
+        setResult({ success: true, message: res.message })
+        router.refresh()
+      } else {
+        setDeleteLocationError(res.error || 'Failed to remove destination.')
+      }
+    } catch {
+      setDeleteLocationError('Failed to remove destination. Please try again.')
     }
     setLoading(false)
   }
@@ -1119,10 +1227,10 @@ export default function FleetClient({
                           <div className="flex items-center gap-2 min-w-0">
                             {(() => {
                               const assignedDriverId = templateDrivers[t.id] !== undefined ? templateDrivers[t.id] : t.default_driver_id
-                              const assignedDriverObj = drivers.find(d => d.id === assignedDriverId)
+                              const assignedDriverObj = activeDrivers.find(d => d.id === assignedDriverId)
                               const driverName = assignedDriverObj?.name || (t.default_driver_id === assignedDriverId ? t.default_driver?.name : null)
                               const isDriverSuspended = assignedDriverObj?.verification_status === 'suspended'
-                              const isDriverKnown = !assignedDriverId || drivers.some(d => d.id === assignedDriverId)
+                              const isDriverKnown = !assignedDriverId || activeDrivers.some(d => d.id === assignedDriverId)
 
                               return (
                                 <>
@@ -1151,7 +1259,7 @@ export default function FleetClient({
                                         {driverName || 'Previous Driver'} (Inactive)
                                       </option>
                                     )}
-                                    {drivers.map(d => {
+                                    {activeDrivers.map(d => {
                                       const isSuspended = d.verification_status === 'suspended'
                                       return (
                                         <option key={d.id} value={d.id} disabled={isSuspended}>
@@ -1278,7 +1386,7 @@ export default function FleetClient({
                       className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all text-[#191c1d]"
                     >
                       <option value="">Unassigned</option>
-                      {drivers.map(d => {
+                      {activeDrivers.map(d => {
                         const isSuspended = d.verification_status === 'suspended'
                         return (
                           <option key={d.id} value={d.id} disabled={isSuspended}>
@@ -1515,10 +1623,10 @@ export default function FleetClient({
                               <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Driver</div>
                               {(() => {
                                 const assignedDriverId = scheduleDrivers[s.id] !== undefined ? scheduleDrivers[s.id] : s.driver_id
-                                const assignedDriverObj = drivers.find(d => d.id === assignedDriverId)
+                                const assignedDriverObj = activeDrivers.find(d => d.id === assignedDriverId)
                                 const driverName = assignedDriverObj?.name || (s.driver_id === assignedDriverId ? s.driver?.name : null)
                                 const isDriverSuspended = assignedDriverObj?.verification_status === 'suspended'
-                                const isDriverKnown = !assignedDriverId || drivers.some(d => d.id === assignedDriverId)
+                                const isDriverKnown = !assignedDriverId || activeDrivers.some(d => d.id === assignedDriverId)
 
                                 return (
                                   <div className="flex flex-col items-start lg:items-center gap-1">
@@ -1541,7 +1649,7 @@ export default function FleetClient({
                                           {driverName || 'Previous'} (Inactive)
                                         </option>
                                       )}
-                                      {drivers.map(d => {
+                                      {activeDrivers.map(d => {
                                         const isSuspended = d.verification_status === 'suspended'
                                         return (
                                           <option key={d.id} value={d.id} disabled={isSuspended}>
@@ -1724,7 +1832,7 @@ export default function FleetClient({
             <div>
               <h3 className="font-bold text-lg text-[#00342b]">Add / Register Driver</h3>
               <p className="text-xs text-[#3f4945] mt-1">
-                Drivers can sign in at <span className="font-mono font-semibold">/driver/login</span> using their 10-digit mobile number (or email) and PIN/password.
+                Drivers belong exclusively to your fleet and can sign in at <span className="font-mono font-semibold">/driver/login</span> using their 10-digit mobile number (or email) and PIN/password.
               </p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -1828,6 +1936,83 @@ export default function FleetClient({
           </form>
         )}
 
+        {/* Operator's Exclusive Drivers List */}
+        <div className="bg-white rounded-2xl border border-[#bfc9c4]/30 overflow-hidden shadow-sm">
+          <div className="bg-[#f2f4f5] px-6 py-3.5 border-b border-[#bfc9c4]/30 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#00342b] uppercase tracking-wider flex items-center gap-2">
+              <span className="material-symbols-outlined text-[18px] text-[#006493]">badge</span>
+              Your Drivers ({activeDrivers.length})
+            </h3>
+            <span className="text-[11px] font-medium text-[#707975]">
+              Exclusive to your fleet — only you can assign or remove them
+            </span>
+          </div>
+          {activeDrivers.length === 0 ? (
+            <div className="px-6 py-6 text-sm text-[#707975] flex items-center gap-2">
+              <span className="material-symbols-outlined text-[20px]">person_off</span>
+              <span>No drivers added yet. Click &ldquo;Add Driver&rdquo; above to register a driver for your fleet.</span>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#bfc9c4]/20">
+              {activeDrivers.map((d) => {
+                const allottedBuses = sortedVehicles.filter((v) => v.assigned_driver_id === d.id)
+                const isSuspended = d.verification_status === 'suspended'
+                return (
+                  <div
+                    key={d.id}
+                    className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#f8fafb] transition-colors"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-[#00342b]">{d.name}</span>
+                        <span
+                          className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+                            isSuspended
+                              ? 'bg-red-50 text-red-700 border-red-200'
+                              : 'bg-[#e2f1ec] text-[#004d40] border-[#004d40]/20'
+                          }`}
+                        >
+                          {isSuspended ? 'Suspended' : 'Verified'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-[#3f4945] flex flex-wrap items-center gap-x-3 gap-y-1">
+                        {d.phone_number && <span>{d.phone_number}</span>}
+                        {d.email && <span className="text-[#707975]">{d.email}</span>}
+                      </div>
+                      {allottedBuses.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {allottedBuses.map((bus) => (
+                            <span
+                              key={bus.id}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold bg-[#e6f5ff] text-[#006493] px-2 py-0.5 rounded-full border border-[#00affe]/25"
+                            >
+                              <span className="material-symbols-outlined text-[13px]">directions_bus</span>
+                              {bus.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => {
+                        setDeleteDriverError(null)
+                        setDriverToDelete(d)
+                      }}
+                      aria-label={`Remove driver ${d.name}`}
+                      className="self-start sm:self-center shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all border bg-red-50 text-red-700 border-red-200 hover:bg-red-100 hover:border-red-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">person_remove</span>
+                      Remove
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
         {sortedVehicles.length === 0 ? (
           <div className="text-center py-12 bg-white rounded-2xl border-2 border-dashed border-[#bfc9c4]/50">
             <span className="material-symbols-outlined text-[48px] text-[#707975] mb-3">directions_bus</span>
@@ -1884,7 +2069,7 @@ export default function FleetClient({
                       className="w-full px-3 py-2 rounded-xl border border-[#bfc9c4] bg-white text-xs font-semibold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe] disabled:opacity-50"
                     >
                       <option value="">-- Unassigned --</option>
-                      {drivers.map((d) => (
+                      {activeDrivers.map((d) => (
                         <option
                           key={d.id}
                           value={d.id}
@@ -2154,6 +2339,44 @@ export default function FleetClient({
               </button>
             </div>
           </form>
+        )}
+
+        {/* Destinations Created by This Operator */}
+        {isVerified && ownedLocations.length > 0 && (
+          <div className="bg-white rounded-2xl border border-[#bfc9c4]/30 overflow-hidden shadow-sm">
+            <div className="bg-[#f2f4f5] px-6 py-3.5 border-b border-[#bfc9c4]/30 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-[#00342b] uppercase tracking-wider flex items-center gap-2">
+                <span className="material-symbols-outlined text-[18px] text-[#004d40]">location_on</span>
+                Destinations You Added ({ownedLocations.length})
+              </h3>
+              <span className="text-[11px] font-medium text-[#707975]">
+                Only destinations you created can be removed
+              </span>
+            </div>
+            <div className="p-5 flex flex-wrap gap-2">
+              {ownedLocations.map((loc) => (
+                <div
+                  key={loc.id}
+                  className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full text-xs font-semibold bg-[#f0f9f6] text-[#00342b] border border-[#004d40]/20"
+                >
+                  <span>{loc.name}</span>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      setDeleteLocationError(null)
+                      setLocationToDelete({ id: loc.id, name: loc.name })
+                    }}
+                    aria-label={`Remove destination ${loc.name}`}
+                    title={`Remove destination ${loc.name}`}
+                    className="w-5 h-5 rounded-full inline-flex items-center justify-center text-red-600 hover:bg-red-100 hover:text-red-700 transition disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">close</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
 
         {/* Owned Routes */}
@@ -2651,7 +2874,7 @@ export default function FleetClient({
                   className="w-full border border-[#bfc9c4] bg-[#f8fafb] rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#00affe]/50 text-sm font-semibold text-[#191c1d]"
                 >
                   <option value="">Unassigned</option>
-                  {drivers.map(d => {
+                  {activeDrivers.map(d => {
                     const isSuspended = d.verification_status === 'suspended'
                     return (
                       <option key={d.id} value={d.id} disabled={isSuspended}>
@@ -2997,18 +3220,51 @@ export default function FleetClient({
 
               {availableLocations.length > 0 && (
                 <div className="pt-2 border-t border-[#bfc9c4]/20 space-y-2">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#707975]">
-                    Existing Destinations ({availableLocations.length})
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                    {availableLocations.map((loc) => (
-                      <span
-                        key={loc.id}
-                        className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#f2f4f5] text-[#3f4945] border border-[#bfc9c4]/30"
-                      >
-                        {loc.name}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#707975]">
+                      Existing Destinations ({availableLocations.length})
+                    </div>
+                    {ownedLocations.length > 0 && (
+                      <span className="text-[10px] font-semibold text-[#004d40]">
+                        × removes destinations you added
                       </span>
-                    ))}
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {availableLocations.map((loc) => {
+                      const canDelete = ownedLocationIdSet.has(loc.id)
+                      if (canDelete) {
+                        return (
+                          <span
+                            key={loc.id}
+                            className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-full text-[11px] font-semibold bg-[#f0f9f6] text-[#00342b] border border-[#004d40]/25"
+                          >
+                            <span>{loc.name}</span>
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => {
+                                setDeleteLocationError(null)
+                                setLocationToDelete({ id: loc.id, name: loc.name })
+                              }}
+                              aria-label={`Remove destination ${loc.name}`}
+                              title="Remove destination you created"
+                              className="w-4 h-4 rounded-full inline-flex items-center justify-center text-red-600 hover:bg-red-100 hover:text-red-700 transition disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[12px]">close</span>
+                            </button>
+                          </span>
+                        )
+                      }
+                      return (
+                        <span
+                          key={loc.id}
+                          className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#f2f4f5] text-[#3f4945] border border-[#bfc9c4]/30"
+                        >
+                          {loc.name}
+                        </span>
+                      )
+                    })}
                   </div>
                 </div>
               )}
@@ -3035,6 +3291,181 @@ export default function FleetClient({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {driverToDelete && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-driver-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !loading) {
+              setDriverToDelete(null)
+              setDeleteDriverError(null)
+            }
+          }}
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 md:p-8 shadow-2xl border border-white/60 space-y-5 my-8 animate-scaleUp">
+            <div className="flex items-start justify-between border-b border-[#bfc9c4]/20 pb-4">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-red-700 bg-red-100 border border-red-200 px-3 py-1 rounded-full inline-flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">warning</span>
+                  Remove Driver
+                </span>
+                <h3 id="delete-driver-title" className="text-xl font-bold text-[#00342b] mt-2">
+                  Remove this driver?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDriverToDelete(null)
+                  setDeleteDriverError(null)
+                }}
+                disabled={loading}
+                aria-label="Close remove driver dialog"
+                className="p-1.5 rounded-full hover:bg-gray-100 text-[#707975] hover:text-[#191c1d] transition disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            {deleteDriverError && (
+              <div
+                role="alert"
+                className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-800 flex items-start gap-2"
+              >
+                <span className="material-symbols-outlined text-[16px] shrink-0">error</span>
+                <span>{deleteDriverError}</span>
+              </div>
+            )}
+
+            <div className="space-y-2 text-sm text-[#3f4945]">
+              <div className="bg-[#f2f4f5] px-3.5 py-2.5 rounded-xl">
+                <p className="font-bold text-[#00342b]">{driverToDelete.name}</p>
+                {(driverToDelete.phone_number || driverToDelete.email) && (
+                  <p className="text-xs text-[#707975] mt-0.5">
+                    {driverToDelete.phone_number || driverToDelete.email}
+                  </p>
+                )}
+              </div>
+              <p className="leading-relaxed">
+                This unassigns the driver from your buses, recurring templates, and upcoming departures, and revokes their driver portal access. Drivers with an active trip in transit cannot be removed until the trip ends.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-4 border-t border-[#bfc9c4]/20">
+              <button
+                type="button"
+                onClick={() => {
+                  setDriverToDelete(null)
+                  setDeleteDriverError(null)
+                }}
+                disabled={loading}
+                className="px-5 py-2.5 rounded-xl border border-[#bfc9c4] text-sm font-semibold text-[#3f4945] hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteDriver}
+                disabled={loading}
+                className="bg-red-600 hover:bg-red-700 text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                  {loading ? 'progress_activity' : 'person_remove'}
+                </span>
+                {loading ? 'Removing...' : 'Remove Driver'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {locationToDelete && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-destination-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !loading) {
+              setLocationToDelete(null)
+              setDeleteLocationError(null)
+            }
+          }}
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 md:p-8 shadow-2xl border border-white/60 space-y-5 my-8 animate-scaleUp">
+            <div className="flex items-start justify-between border-b border-[#bfc9c4]/20 pb-4">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-red-700 bg-red-100 border border-red-200 px-3 py-1 rounded-full inline-flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">warning</span>
+                  Remove Destination
+                </span>
+                <h3 id="delete-destination-title" className="text-xl font-bold text-[#00342b] mt-2">
+                  Remove this destination?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLocationToDelete(null)
+                  setDeleteLocationError(null)
+                }}
+                disabled={loading}
+                aria-label="Close remove destination dialog"
+                className="p-1.5 rounded-full hover:bg-gray-100 text-[#707975] hover:text-[#191c1d] transition disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            {deleteLocationError && (
+              <div
+                role="alert"
+                className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-800 flex items-start gap-2"
+              >
+                <span className="material-symbols-outlined text-[16px] shrink-0">error</span>
+                <span>{deleteLocationError}</span>
+              </div>
+            )}
+
+            <div className="space-y-2 text-sm text-[#3f4945]">
+              <p className="font-bold text-[#00342b] bg-[#f2f4f5] px-3.5 py-2.5 rounded-xl">
+                {locationToDelete.name}
+              </p>
+              <p className="leading-relaxed">
+                This removes the destination from route dropdowns and passenger search. You can only remove destinations that you created and that are not used by any active routes or route stops.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-4 border-t border-[#bfc9c4]/20">
+              <button
+                type="button"
+                onClick={() => {
+                  setLocationToDelete(null)
+                  setDeleteLocationError(null)
+                }}
+                disabled={loading}
+                className="px-5 py-2.5 rounded-xl border border-[#bfc9c4] text-sm font-semibold text-[#3f4945] hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteLocation}
+                disabled={loading}
+                className="bg-red-600 hover:bg-red-700 text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                  {loading ? 'progress_activity' : 'delete'}
+                </span>
+                {loading ? 'Removing...' : 'Remove Destination'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

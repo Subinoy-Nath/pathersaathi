@@ -496,6 +496,54 @@ export async function addLocation(formData: FormData) {
 }
 
 /**
+ * Soft-deletes a destination/location created by the calling verified operator.
+ * Pre-existing/system destinations and destinations created by other operators cannot be removed.
+ * Also blocks removal while active routes or route stops still reference the destination.
+ */
+export async function deleteLocation(locationId: string) {
+  if (!UUID_REGEX.test(locationId || '')) {
+    return { success: false, error: 'Invalid destination ID.' }
+  }
+
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('operator_delete_location', {
+    p_location_id: locationId,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to remove destination. Please try again.',
+        'deleteLocation:rpc'
+      ),
+    }
+  }
+
+  const result = rpcData as { success?: boolean; error?: string; message?: string } | null
+  if (!result?.success) {
+    return {
+      success: false,
+      error: result?.error || 'Failed to remove destination. Please try again.',
+    }
+  }
+
+  updateTag('locations')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/')
+  return {
+    success: true,
+    message: result.message || 'Destination removed successfully.',
+  }
+}
+
+/**
  * Soft-deletes a custom route owned by the calling operator via atomic SECURITY DEFINER RPC
  * (avoids the SELECT-policy conflict when setting deleted_at/is_active on public.routes).
  * Blocks deletion when active schedules or recurring templates still reference the route.
@@ -576,7 +624,7 @@ export async function upsertSchedule(
 
   // Extract and validate driver_id server-side
   const rawDriverId = (formData.get('driver_id') as string || formData.get('default_driver_id') as string)?.trim() || null
-  const { driverId, error: driverValidationError } = await validateDriverId(supabase, rawDriverId)
+  const { driverId, error: driverValidationError } = await validateDriverId(supabase, rawDriverId, user.id)
   if (driverValidationError) {
     return { success: false, error: driverValidationError }
   }
@@ -922,8 +970,8 @@ export async function assignDriverToSchedule(
     return { success: false, error: 'You can only assign drivers to schedules for your own vehicles.' }
   }
 
-  // 4. Validate driver ID
-  const { driverId: validatedDriverId, error: driverError } = await validateDriverId(supabase, driverId)
+  // 4. Validate driver ID belongs to this operator
+  const { driverId: validatedDriverId, error: driverError } = await validateDriverId(supabase, driverId, user.id)
   if (driverError) {
     return { success: false, error: driverError }
   }
@@ -1025,8 +1073,8 @@ export async function assignDriverToTemplate(
     return { success: false, error: 'You can only configure templates you own.' }
   }
 
-  // 4. Validate driver ID
-  const { driverId: validatedDriverId, error: driverError } = await validateDriverId(supabase, driverId)
+  // 4. Validate driver ID belongs to this operator
+  const { driverId: validatedDriverId, error: driverError } = await validateDriverId(supabase, driverId, user.id)
   if (driverError) {
     return { success: false, error: driverError }
   }
@@ -1104,7 +1152,7 @@ export async function createRecurringScheduleTemplate(
 
   // Driver validation
   const rawDriverId = (formData.get('default_driver_id') as string || formData.get('driver_id') as string)?.trim() || null
-  const { driverId: default_driver_id, error: driverValidationError } = await validateDriverId(supabase, rawDriverId)
+  const { driverId: default_driver_id, error: driverValidationError } = await validateDriverId(supabase, rawDriverId, user.id)
   if (driverValidationError) {
     return { success: false, error: driverValidationError }
   }
@@ -1838,7 +1886,7 @@ export async function assignDriverToVehicle(vehicleId: string, driverId: string 
     return { success: false, error: 'You can only allot drivers to your own vehicles.' }
   }
 
-  const { driverId: cleanDriverId, error: driverError } = await validateDriverId(supabase, driverId)
+  const { driverId: cleanDriverId, error: driverError } = await validateDriverId(supabase, driverId, user.id)
   if (driverError) {
     return { success: false, error: driverError }
   }
@@ -1898,18 +1946,33 @@ export async function addDriverAccount(formData: FormData) {
   const normalizedPhone = phoneParsed.phone
   const tenDigits = normalizedPhone ? normalizedPhone.slice(-10) : ''
 
-  // First try promoting if user already exists
-  const lookupIdentifier = emailRaw || normalizedPhone
-  if (lookupIdentifier) {
+  // First try promoting if user already exists (check both email and phone so exclusivity can never be bypassed)
+  const identifiersToCheck = Array.from(
+    new Set([emailRaw, normalizedPhone].filter((val): val is string => Boolean(val)))
+  )
+  for (const lookupIdentifier of identifiersToCheck) {
     const { data: existingPromo } = await supabase.rpc('operator_promote_user_to_driver', {
       p_identifier: lookupIdentifier,
       p_name: name,
     })
-    const promoResult = existingPromo as { success?: boolean; user_id?: string } | null
+    const promoResult = existingPromo as {
+      success?: boolean
+      code?: string
+      error?: string
+      user_id?: string
+    } | null
+
     if (promoResult?.success) {
       updateTag('user-role')
       revalidatePath('/operator/fleet')
       return { success: true, driverId: promoResult.user_id }
+    }
+
+    if (promoResult?.code && promoResult.code !== 'not_found') {
+      return {
+        success: false,
+        error: promoResult.error || 'Could not add this driver to your fleet.',
+      }
     }
   }
 
@@ -1973,6 +2036,7 @@ export async function addDriverAccount(formData: FormData) {
       email: targetEmail,
       phone_number: normalizedPhone,
       role: 'driver',
+      operator_id: user.id,
       verification_status: 'verified',
     },
     { onConflict: 'id' }
@@ -1992,6 +2056,58 @@ export async function addDriverAccount(formData: FormData) {
   updateTag('user-role')
   revalidatePath('/operator/fleet')
   return { success: true, driverId: created.user.id }
+}
+
+/**
+ * Removes a driver belonging exclusively to the calling operator via atomic SECURITY DEFINER RPC.
+ * Blocks removal while the driver has an active in_transit trip.
+ * Clears allotments from the operator's vehicles, templates, and upcoming runs, then demotes
+ * the account back to 'customer' while preserving historical completed/cancelled trip logs.
+ */
+export async function removeDriver(driverId: string) {
+  if (!UUID_REGEX.test(driverId || '')) {
+    return { success: false, error: 'Invalid driver ID.' }
+  }
+
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('operator_remove_driver', {
+    p_driver_id: driverId,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to remove driver. Please try again.',
+        'removeDriver:rpc'
+      ),
+    }
+  }
+
+  const result = rpcData as { success?: boolean; error?: string; message?: string } | null
+  if (!result?.success) {
+    return {
+      success: false,
+      error: result?.error || 'Failed to remove driver. Please try again.',
+    }
+  }
+
+  updateTag('user-role')
+  updateTag('vehicles')
+  updateTag('schedules')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/driver')
+  return {
+    success: true,
+    message: result.message || 'Driver removed from your fleet.',
+  }
 }
 
 /**

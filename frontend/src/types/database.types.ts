@@ -326,6 +326,7 @@ export type Database = {
       locations: {
         Row: {
           created_at: string
+          created_by: string | null
           deleted_at: string | null
           description: string | null
           id: string
@@ -334,6 +335,7 @@ export type Database = {
         }
         Insert: {
           created_at?: string
+          created_by?: string | null
           deleted_at?: string | null
           description?: string | null
           id?: string
@@ -342,13 +344,22 @@ export type Database = {
         }
         Update: {
           created_at?: string
+          created_by?: string | null
           deleted_at?: string | null
           description?: string | null
           id?: string
           name?: string
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "locations_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       platform_settings: {
         Row: {
@@ -813,6 +824,7 @@ export type Database = {
           id: string
           name: string
           operator_business_details: Json | null
+          operator_id: string | null
           phone_number: string | null
           role: string
           updated_at: string
@@ -826,6 +838,7 @@ export type Database = {
           id: string
           name: string
           operator_business_details?: Json | null
+          operator_id?: string | null
           phone_number?: string | null
           role?: string
           updated_at?: string
@@ -839,13 +852,22 @@ export type Database = {
           id?: string
           name?: string
           operator_business_details?: Json | null
+          operator_id?: string | null
           phone_number?: string | null
           role?: string
           updated_at?: string
           verification_status?: string
           whatsapp_number?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "users_operator_id_fkey"
+            columns: ["operator_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       vehicles: {
         Row: {
@@ -994,6 +1016,10 @@ export type Database = {
         Args: { p_description?: string; p_name: string }
         Returns: Json
       }
+      operator_delete_location: {
+        Args: { p_location_id: string }
+        Returns: Json
+      }
       delete_single_schedule_run: {
         Args: { p_schedule_id: string }
         Returns: boolean
@@ -1020,6 +1046,10 @@ export type Database = {
       }
       operator_promote_user_to_driver: {
         Args: { p_identifier: string; p_name?: string }
+        Returns: Json
+      }
+      operator_remove_driver: {
+        Args: { p_driver_id: string }
         Returns: Json
       }
       purge_stale_trip_locations: {

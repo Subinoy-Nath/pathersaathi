@@ -27,6 +27,7 @@ export default async function FleetPage() {
     { data: ownedRoutesRaw },
     { data: globalRoutesRaw },
     locations,
+    { data: ownedLocationsRaw },
     { data: rawDrivers },
     { data: templatesData },
     allStopsResult,
@@ -76,9 +77,15 @@ export default async function FleetPage() {
       .eq('is_active', true),
     getCachedLocations(),
     supabase
+      .from('locations')
+      .select('id')
+      .eq('created_by', user.id)
+      .is('deleted_at', null),
+    supabase
       .from('users')
       .select('id, name, phone_number, email, verification_status')
       .eq('role', 'driver')
+      .eq('operator_id', user.id)
       .is('deleted_at', null)
       .order('name', { ascending: true }),
     supabase
@@ -241,6 +248,7 @@ export default async function FleetPage() {
             globalRoutes={globalRoutes || []}
             allRoutes={allRoutes}
             locations={locations || []}
+            ownedLocationIds={(ownedLocationsRaw || []).map((l) => l.id)}
             templates={templatesData || []}
             schedules={schedules}
             drivers={drivers}

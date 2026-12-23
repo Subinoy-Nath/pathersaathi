@@ -20,7 +20,7 @@ import AdBanner from "@/components/common/AdBanner";
 import { formatSeatNumbers } from "@/lib/busSeatLayout";
 import { normalizeIndianPhoneNumber } from "@/utils/phone";
 
-type Location = Database['public']['Tables']['locations']['Row'];
+type Location = Omit<Database['public']['Tables']['locations']['Row'], 'created_by'>;
 type Vehicle = Database['public']['Tables']['vehicles']['Row'];
 
 interface HomeClientProps {

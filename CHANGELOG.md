@@ -5,6 +5,63 @@
 
 ---
 
+# December 23, 2026 — Operator-Scoped Destination Removal & Exclusive Driver Ownership
+
+**Date**: December 23, 2026 (2026-12-23)  
+**Author**: Subinoy Nath  
+**Milestone**: Destination Ownership & Removal, Exclusive Driver-Operator Mapping, Driver Removal & Unassigned-Run Access Enforcement  
+**Files Modified**:
+- `supabase/migrations/20261223000001_operator_delete_own_locations.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261223000002_driver_operator_exclusivity.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261223000003_assign_unassigned_drivers_to_support.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261223000004_driver_open_unassigned_runs.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261223000005_revoke_driver_unassigned_runs.sql` (new, applied to remote Supabase)
+- `frontend/src/types/database.types.ts`
+- `frontend/src/lib/cachedPublicData.ts`
+- `frontend/src/app/HomeClient.tsx`
+- `frontend/src/app/operator/fleet/driverValidation.ts`
+- `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/app/operator/fleet/page.tsx`
+- `frontend/src/app/operator/fleet/FleetClient.tsx`
+- `frontend/src/tests/driverAssignmentFlow.test.ts`
+
+## Overview
+Enforced creator ownership on operator-added destinations so verified operators can remove only the destinations they created themselves, made driver accounts exclusive to a single operator with safe removal and DB-level assignment triggers, assigned existing unassigned drivers to `support@pathersaathi.in`, and ensured unassigned buses/runs are never visible or startable from the Driver Portal (`/driver`).
+
+## 1. Operator-Owned Destination Removal
+- **Database Migration** (`supabase/migrations/20261223000001_operator_delete_own_locations.sql`):
+  - Added `public.locations.created_by UUID REFERENCES public.users(id) ON DELETE SET NULL` and a partial index (`WHERE deleted_at IS NULL`). Pre-existing/seeded destinations stay `NULL` and cannot be removed by operators.
+  - Updated `operator_add_location(p_name, p_description)` to record `created_by = auth.uid()` on insert and on soft-delete restore, with `FOR UPDATE` row locking.
+  - Added `SECURITY DEFINER` RPC `operator_delete_location(p_location_id)` checking operator verification, strict ownership (`created_by = auth.uid()`), and blocking removal while active routes or route stops reference the destination.
+- **Public Cache Privacy** (`frontend/src/lib/cachedPublicData.ts`, `frontend/src/app/HomeClient.tsx`, `frontend/src/types/database.types.ts`):
+  - Narrowed `getCachedLocations()` to explicitly select `id, name, description, created_at, updated_at, deleted_at` (cache key bumped to `public-locations-v2`) so creator UUIDs are never exposed on public pages.
+  - Updated `database.types.ts` with `locations.created_by` and `operator_delete_location`.
+- **Server Action & Fleet UI** (`frontend/src/app/operator/fleet/actions.ts`, `page.tsx`, `FleetClient.tsx`):
+  - Added `deleteLocation(locationId)` invalidating the `locations` cache tag and revalidating `/operator/fleet` and `/`.
+  - Scoped `ownedLocationIds` server-side in `/operator/fleet` to `created_by = user.id`.
+  - Added a **Destinations You Added** card on the **Routes** tab, remove (`×`) buttons on owned chips inside the **Add Destination / Location** modal, and a **Remove Destination** confirmation modal (`z-[60]`) with inline error feedback and optimistic updates.
+
+## 2. Exclusive Driver-Operator Ownership & Driver Removal
+- **Database Migrations** (`20261223000002_driver_operator_exclusivity.sql`, `20261223000003_assign_unassigned_drivers_to_support.sql`):
+  - Added `public.users.operator_id UUID REFERENCES public.users(id) ON DELETE SET NULL` and backfilled existing drivers unambiguously linked to a single operator; assigned remaining unassigned active drivers (`Biswajyoti Nath`) to `support@pathersaathi.in`.
+  - Updated `prevent_role_escalation()` to block direct client modification of `operator_id`.
+  - Added `enforce_driver_operator_exclusivity()` triggers on `vehicles.assigned_driver_id`, `recurring_schedule_templates.default_driver_id`, and `schedules.driver_id` to prevent cross-operator, suspended, or non-driver assignments at the database layer.
+  - Updated `operator_promote_user_to_driver()` to lock the row `FOR UPDATE`, assign `operator_id`, and return distinct error codes (`already_assigned`, `already_in_fleet`, `forbidden_role`).
+  - Added `SECURITY DEFINER` RPC `operator_remove_driver(p_driver_id)` enforcing ownership, blocking removal during active `in_transit` trips, unassigning the driver from vehicles/templates/non-finalized schedules, and demoting the account back to `customer` (preserving historical trip logs).
+- **Validation, Actions & UI** (`driverValidation.ts`, `actions.ts`, `page.tsx`, `FleetClient.tsx`, `database.types.ts`, `driverAssignmentFlow.test.ts`):
+  - Added `operatorId` enforcement to `validateDriverId()` and passed `user.id` across all driver assignment/schedule actions.
+  - Updated `addDriverAccount()` to check both email and phone via `operator_promote_user_to_driver`, immediately surface ownership conflicts, and set `operator_id: user.id` on newly created driver accounts.
+  - Added `removeDriver(driverId)` invalidating `user-role`, `vehicles`, and `schedules` cache tags.
+  - Scoped `/operator/fleet` drivers query to `.eq('operator_id', user.id)`, added a **Your Drivers** card on the **Vehicles** tab with allotted-bus badges and **Remove** buttons, and added a **Remove Driver** confirmation modal (`z-[60]`).
+  - Updated `driverAssignmentFlow.test.ts` driver fixtures to include `operator_id`.
+
+## 3. Driver Portal Visibility of Unassigned Buses & Runs
+- **Database Migrations** (`20261223000004_driver_open_unassigned_runs.sql`, `20261223000005_revoke_driver_unassigned_runs.sql`):
+  - Superseded the interim unassigned-run access migration (`000004`) with `000005`, keeping the `FOR UPDATE` row lock in `driver_start_trip()` while strictly restricting `driver_is_allotted_to_schedule()` and `driver_start_trip()` to drivers explicitly assigned to the schedule or bus (`schedules.driver_id = auth.uid() OR vehicles.assigned_driver_id = auth.uid()`) under their own operator (`u.operator_id = v.owner_id`).
+  - Kept Driver Portal (`/driver`) and Trip HUD strictly scoped so drivers never see unassigned buses or unassigned runs, while homepage **Active & Upcoming Runs** and operator **Daily Departures** continue displaying scheduled buses regardless of driver assignment.
+
+---
+
 # December 22, 2026 — Multi-Photo Bus Galleries, Bulk Schedule Deletion, Separate Cabin Seats (`C1+`), Route & Destination Management & Recurring Template Stop Times
 
 **Date**: December 22, 2026 (2026-12-22)  

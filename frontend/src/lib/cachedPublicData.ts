@@ -7,7 +7,7 @@ import {
   PlatformSettings,
 } from './platformSettingsShared'
 
-type LocationRow = Database['public']['Tables']['locations']['Row']
+type PublicLocationRow = Omit<Database['public']['Tables']['locations']['Row'], 'created_by'>
 type VehicleRow = Database['public']['Tables']['vehicles']['Row']
 
 function createPublicClient() {
@@ -24,13 +24,13 @@ function createPublicClient() {
 }
 
 export const getCachedLocations = unstable_cache(
-  async (): Promise<LocationRow[]> => {
+  async (): Promise<PublicLocationRow[]> => {
     const supabase = createPublicClient()
     if (!supabase) return []
 
     const { data, error } = await supabase
       .from('locations')
-      .select('*')
+      .select('id, name, description, created_at, updated_at, deleted_at')
       .is('deleted_at', null)
       .order('name')
 
@@ -40,7 +40,7 @@ export const getCachedLocations = unstable_cache(
     }
     return data || []
   },
-  ['public-locations-v1'],
+  ['public-locations-v2'],
   { revalidate: 3600, tags: ['locations'] }
 )
 

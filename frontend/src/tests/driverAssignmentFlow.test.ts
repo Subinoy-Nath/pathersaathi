@@ -68,6 +68,7 @@ test('Driver Assignment Flow & Security Integrity', async (t) => {
 
   await adminClient.from('users').update({
     role: 'driver',
+    operator_id: operatorId,
     verification_status: 'verified',
     phone_number: `+9198765${String(runId).slice(-5)}`
   }).eq('id', driver1Id)
@@ -84,6 +85,7 @@ test('Driver Assignment Flow & Security Integrity', async (t) => {
 
   await adminClient.from('users').update({
     role: 'driver',
+    operator_id: operatorId,
     verification_status: 'verified',
     phone_number: `+9198766${String(runId).slice(-5)}`
   }).eq('id', driver2Id)
@@ -115,6 +117,7 @@ test('Driver Assignment Flow & Security Integrity', async (t) => {
 
   await adminClient.from('users').update({
     role: 'driver',
+    operator_id: operatorId,
     verification_status: 'suspended'
   }).eq('id', suspendedDriverId)
 

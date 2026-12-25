@@ -136,7 +136,8 @@ export const getCachedPlatformSettings = unstable_cache(
 )
 
 /**
- * Queries today's scheduled runs plus any currently active (in_transit/boarding/paused) runs.
+ * Queries today's scheduled runs plus any currently active (in_transit/boarding) runs.
+ * Excludes paused and cancelled schedules.
  */
 export async function fetchTodaySchedulesFresh(
   startIso: string,
@@ -146,8 +147,8 @@ export async function fetchTodaySchedulesFresh(
   const supabase = createPublicClient()
   if (!supabase) return { data: [], error: null }
 
-  const todayFilter = `and(status.in.(scheduled,boarding,in_transit,paused),departure_time.gte.${startIso},departure_time.lte.${endIso})`
-  const activeAnywhereFilter = `status.in.(in_transit,boarding,paused)`
+  const todayFilter = `and(status.in.(scheduled,boarding,in_transit),departure_time.gte.${startIso},departure_time.lte.${endIso})`
+  const activeAnywhereFilter = `status.in.(in_transit,boarding)`
 
   const { data, error } = await supabase
     .from('schedules')
@@ -197,7 +198,7 @@ export async function fetchTodaySchedulesFresh(
  */
 export const getCachedTodaySchedulesRaw = unstable_cache(
   fetchTodaySchedulesFresh,
-  ['public-today-schedules-v5'],
+  ['public-today-schedules-v6'],
   { revalidate: 10, tags: ['schedules'] }
 )
 

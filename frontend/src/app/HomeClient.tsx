@@ -131,11 +131,11 @@ export default function HomeClient({
     const dayAfterStr = trackDays[2].dateStr;
 
     for (const schedule of orderedTodaySchedules) {
+      if (schedule.status === 'paused' || schedule.status === 'cancelled') continue;
       const schedDate = getScheduleIstDateStr(schedule.departure_time);
       const isActiveAnywhere =
         schedule.status === 'in_transit' ||
-        schedule.status === 'boarding' ||
-        schedule.status === 'paused';
+        schedule.status === 'boarding';
 
       if (schedDate === tomorrowStr) {
         buckets[1].push(schedule);

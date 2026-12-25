@@ -35,7 +35,12 @@ async function requireServerUser() {
     .single()
 
   if (profileError || profile?.role !== 'server') {
-    return { supabase, user: null, error: 'Unauthorized: Server role required.' }
+    const who = user.email ? `${user.email} (${profile?.role || 'unknown'})` : `role "${profile?.role || 'unknown'}"`
+    return {
+      supabase,
+      user: null,
+      error: `Unauthorized: You are currently signed in as ${who}. Auth cookies are shared across tabs — sign in with your server account (or use an incognito window to test both roles).`,
+    }
   }
 
   return { supabase, user, error: null }
@@ -308,8 +313,223 @@ export async function updateOperatorStatus(
     }
   }
 
+  updateTag('vehicles')
+  updateTag('schedules')
+  updateTag('broadcasts')
   revalidatePath('/server')
+  revalidatePath('/operator')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/')
   return { success: true, message: `Operator status updated to ${status}.` }
+}
+
+/**
+ * Temporarily bans/suspends an operator: hides their buses/routes, pauses their recurring
+ * templates, pauses upcoming departures, and deactivates active broadcasts while saving
+ * a snapshot so resuming restores only what the ban paused.
+ */
+export async function banOperator(
+  operatorId: string,
+  reason?: string
+): Promise<ActionResult> {
+  if (!isValidUuid(operatorId)) {
+    return { success: false, error: 'Invalid operator ID.' }
+  }
+
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const cleanReason = sanitizePlainText(reason, 300)
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('server_ban_operator', {
+    p_operator_id: operatorId,
+    p_reason: cleanReason || undefined,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to temporarily ban operator. Please try again.',
+        'banOperator'
+      ),
+    }
+  }
+
+  const parsed = rpcData as {
+    success?: boolean
+    error?: string
+    operator_name?: string
+    paused_vehicles?: number
+    paused_schedules?: number
+  } | null
+
+  if (!parsed?.success) {
+    return {
+      success: false,
+      error: sanitizeUserFacingMessage(parsed?.error, 'Failed to temporarily ban operator.'),
+    }
+  }
+
+  updateTag('vehicles')
+  updateTag('schedules')
+  updateTag('broadcasts')
+  revalidatePath('/server')
+  revalidatePath('/operator')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/driver')
+  revalidatePath('/')
+
+  return {
+    success: true,
+    message: `${parsed.operator_name || 'Operator'} temporarily banned (${parsed.paused_vehicles ?? 0} bus(es) hidden, ${parsed.paused_schedules ?? 0} departure(s) paused).`,
+  }
+}
+
+/**
+ * Resumes a temporarily banned operator: restores buses, routes, templates, schedules,
+ * and broadcasts that were active prior to the ban.
+ */
+export async function resumeOperator(operatorId: string): Promise<ActionResult> {
+  if (!isValidUuid(operatorId)) {
+    return { success: false, error: 'Invalid operator ID.' }
+  }
+
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('server_resume_operator', {
+    p_operator_id: operatorId,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to resume operator. Please try again.',
+        'resumeOperator'
+      ),
+    }
+  }
+
+  const parsed = rpcData as {
+    success?: boolean
+    error?: string
+    operator_name?: string
+    restored_vehicles?: number
+    restored_schedules?: number
+  } | null
+
+  if (!parsed?.success) {
+    return {
+      success: false,
+      error: sanitizeUserFacingMessage(parsed?.error, 'Failed to resume operator.'),
+    }
+  }
+
+  updateTag('vehicles')
+  updateTag('schedules')
+  updateTag('broadcasts')
+  revalidatePath('/server')
+  revalidatePath('/operator')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/driver')
+  revalidatePath('/')
+
+  return {
+    success: true,
+    message: `${parsed.operator_name || 'Operator'} resumed (${parsed.restored_vehicles ?? 0} bus(es) restored, ${parsed.restored_schedules ?? 0} departure(s) restored).`,
+  }
+}
+
+/**
+ * Permanently deletes an operator and everything related to them:
+ * vehicles, schedules, recurring templates, routes, route stops, unused custom locations,
+ * broadcasts, seat locks, GPS logs, bookings on their fleet, uploaded vehicle photos,
+ * and their auth account. Exclusive drivers have their driver access revoked.
+ */
+export async function deleteOperator(operatorId: string): Promise<ActionResult> {
+  if (!isValidUuid(operatorId)) {
+    return { success: false, error: 'Invalid operator ID.' }
+  }
+
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('server_delete_operator', {
+    p_operator_id: operatorId,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to delete operator. Please try again.',
+        'deleteOperator'
+      ),
+    }
+  }
+
+  const parsed = rpcData as {
+    success?: boolean
+    error?: string
+    operator_name?: string
+    deleted_vehicles?: number
+    deleted_schedules?: number
+    deleted_templates?: number
+  } | null
+
+  if (!parsed?.success) {
+    return {
+      success: false,
+      error: sanitizeUserFacingMessage(parsed?.error, 'Failed to delete operator.'),
+    }
+  }
+
+  // Best-effort cleanup of uploaded vehicle photos and auth account via service role
+  const adminClient = createAdminClient()
+  if (adminClient) {
+    try {
+      const { data: files } = await adminClient.storage
+        .from('vehicle-images')
+        .list(operatorId, { limit: 1000 })
+      if (files && files.length > 0) {
+        const paths = files.map((f) => `${operatorId}/${f.name}`)
+        await adminClient.storage.from('vehicle-images').remove(paths).catch(() => {})
+      }
+    } catch {
+      // Non-fatal storage cleanup error
+    }
+
+    await adminClient.auth.admin.deleteUser(operatorId).catch((err) => {
+      console.error('[deleteOperator:authDelete]', err)
+    })
+  }
+
+  updateTag('user-role')
+  updateTag('vehicles')
+  updateTag('schedules')
+  updateTag('broadcasts')
+  updateTag('locations')
+  revalidatePath('/server')
+  revalidatePath('/operator')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/driver')
+  revalidatePath('/')
+
+  return {
+    success: true,
+    message: `Deleted ${parsed.operator_name || 'operator'} and removed ${parsed.deleted_vehicles ?? 0} bus(es), ${parsed.deleted_schedules ?? 0} schedule(s), and ${parsed.deleted_templates ?? 0} template(s).`,
+  }
 }
 
 /**
@@ -477,4 +697,116 @@ export async function updatePlatformControls(
       ),
     }
   }
+}
+
+export interface SendServerNotificationInput {
+  title: string
+  message: string
+  severity: 'info' | 'warning' | 'critical' | 'success'
+  target_role: 'all' | 'customer' | 'operator' | 'driver'
+  link_url?: string
+  expires_in_hours?: number | null
+}
+
+/**
+ * Publishes a live notification from the Server Control Console to the navbar bell
+ * (and pops up immediately for users who have allowed pop-up notifications).
+ */
+export async function sendServerNotification(
+  input: SendServerNotificationInput
+): Promise<ActionResult> {
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const title = sanitizePlainText(input.title, 100)
+  const message = sanitizePlainText(input.message, 500)
+  if (title.length < 2) {
+    return { success: false, error: 'Notification title must be at least 2 characters.' }
+  }
+  if (message.length < 2) {
+    return { success: false, error: 'Notification message must be at least 2 characters.' }
+  }
+
+  const allowedSeverities = ['info', 'warning', 'critical', 'success']
+  const severity = allowedSeverities.includes(input.severity) ? input.severity : 'info'
+
+  const allowedRoles = ['all', 'customer', 'operator', 'driver']
+  const target_role = allowedRoles.includes(input.target_role) ? input.target_role : 'all'
+
+  const rawLink = (input.link_url || '').trim()
+  let link_url: string | null = null
+  if (rawLink) {
+    if (!rawLink.startsWith('/') || rawLink.startsWith('//')) {
+      return { success: false, error: 'Optional link must be an internal path starting with / (e.g., /bookings).' }
+    }
+    link_url = rawLink.slice(0, 200)
+  }
+
+  // Enforce 7-day maximum notification retention (168 hours)
+  const rawHours =
+    typeof input.expires_in_hours === 'number' && input.expires_in_hours > 0
+      ? input.expires_in_hours
+      : 168
+  const clampedHours = Math.min(Math.max(rawHours, 1), 168)
+  const expires_at = new Date(Date.now() + clampedHours * 3600 * 1000).toISOString()
+
+  const { error: insertError } = await supabase.from('server_notifications').insert({
+    title,
+    message,
+    severity,
+    target_role,
+    link_url,
+    created_by: user.id,
+    is_active: true,
+    expires_at,
+  })
+
+  if (insertError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        insertError,
+        'Failed to send notification. Please try again.',
+        'sendServerNotification'
+      ),
+    }
+  }
+
+  revalidatePath('/server')
+  return { success: true, message: 'Notification sent live!' }
+}
+
+/**
+ * Deletes a sent server notification so it disappears from all users' navbar bells.
+ */
+export async function deleteServerNotification(notificationId: string): Promise<ActionResult> {
+  if (!isValidUuid(notificationId)) {
+    return { success: false, error: 'Invalid notification ID.' }
+  }
+
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const { error: deleteError } = await supabase
+    .from('server_notifications')
+    .delete()
+    .eq('id', notificationId)
+
+  if (deleteError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        deleteError,
+        'Failed to delete notification. Please try again.',
+        'deleteServerNotification'
+      ),
+    }
+  }
+
+  revalidatePath('/server')
+  return { success: true, message: 'Notification deleted.' }
 }

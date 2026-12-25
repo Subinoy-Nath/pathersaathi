@@ -5,6 +5,81 @@
 
 ---
 
+# December 25, 2026 — Per-Date Schedule View, Exclusive Bus Ownership, Server Ban/Delete Authority & Live Navbar Notifications
+
+**Date**: December 25, 2026 (2026-12-25)  
+**Author**: Subinoy Nath  
+**Milestone**: Operator Per-Date Schedule Management, Bus-Operator Exclusivity, Server Ban/Resume/Cascade-Delete Authority, Paused Run Filtering, Simplified Pause Reasons & Live Navbar/Passenger Notifications  
+**Files Modified**:
+- `supabase/migrations/20261225000001_bus_operator_exclusivity.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261225000002_assign_available_buses_to_support.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261225000003_server_ban_and_delete_operator.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261225000004_fix_delete_operator_booking_seats.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261225000005_server_notifications.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261225000006_notify_passengers_on_schedule_pause_cancel.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261225000007_purge_notifications_7days.sql` (new, applied to remote Supabase)
+- `frontend/src/components/common/NotificationBell.tsx` (new)
+- `frontend/src/components/Navbar.tsx`
+- `frontend/src/app/operator/page.tsx`
+- `frontend/src/app/operator/actions.ts`
+- `frontend/src/app/operator/fleet/page.tsx`
+- `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/app/operator/fleet/FleetClient.tsx`
+- `frontend/src/app/server/page.tsx`
+- `frontend/src/app/server/actions.ts`
+- `frontend/src/app/server/ServerClient.tsx`
+- `frontend/src/app/actions.ts`
+- `frontend/src/app/HomeClient.tsx`
+- `frontend/src/app/bookings/page.tsx`
+- `frontend/src/app/bookings/track/[scheduleId]/page.tsx`
+- `frontend/src/lib/cachedPublicData.ts`
+- `frontend/src/types/database.types.ts`
+
+## Overview
+Replaced the collapsed `Daily` schedule row in the Fleet Operations Cockpit with individual per-date departure rows and date filtering, enforced strict bus-to-operator exclusivity with all 10 available buses transferred to `support@pathersaathi.in`, empowered the `server` role to temporarily ban/resume or permanently cascade-delete operators, hid paused runs from Track Bus and Active Runs views, simplified suspension pause reasons, and built a real-time navbar notification system with automatic 7-day retention and private passenger refund notices on paused or cancelled runs.
+
+## 1. Per-Date Scheduled Departures in Operator Dashboard
+- **Server Query & Client UI** (`frontend/src/app/operator/fleet/page.tsx`, `FleetClient.tsx`):
+  - Passed `todayIstStr` (`Asia/Kolkata`) from the server component and switched the `schedules` query to fetch from start of today IST onward (plus `in_transit` runs), ordered ascending by `departure_time` with `.limit(500)`.
+  - Removed `template_id` deduplication (`uniqueSchedules`) so operators see each scheduled date individually to pause or delete specific dates.
+  - Replaced the `Daily` badge and weekday pills in the `Scheduled Date` column with formatted IST date pills (e.g., `25 Dec 2026` with `Today` / `Tomorrow` / weekday captions), added a compact date filter bar (`All Dates`, `Today`, `Tomorrow`, and date picker), renamed the subtab to `Scheduled Departures`, fixed the pagination count, and added the scheduled date to the Pause modal subtitle and Delete confirmation prompt.
+
+## 2. Exclusive Bus-to-Operator Ownership & Support Transfer
+- **Database Migrations** (`20261225000001_bus_operator_exclusivity.sql`, `20261225000002_assign_available_buses_to_support.sql`):
+  - Hardened `operator_owns_vehicle(UUID)` to verify both `owner_id = auth.uid()` and `role = 'operator'`, and added `trg_prevent_vehicle_owner_change` to block client-side tampering with `vehicles.owner_id`.
+  - Tightened RLS policies on `public.vehicles` (including `"Operators can view own vehicles"` for inactive own buses and explicit `WITH CHECK` clauses), `public.recurring_schedule_templates` (+ `trg_enforce_template_vehicle_ownership`), `public.schedules`, and `public.broadcast_notifications`.
+  - Revoked execute access on the unused `SECURITY DEFINER` function `public.upsert_schedules(jsonb)` from `PUBLIC`, `anon`, and `authenticated`, and tightened `clear_operator_schedules` and `delete_single_schedule_run`.
+  - Transferred all 10 available non-deleted buses (and aligned their active templates and active broadcasts) to `support@pathersaathi.in`.
+- **Server Action Hardening** (`frontend/src/app/operator/fleet/actions.ts`):
+  - Added `requireOperator`, `.is('deleted_at', null)` guards, and explicit `.eq('owner_id', user.id)` / `.eq('operator_id', user.id)` scoping across `upsertVehicle`, `assignDriverToVehicle`, `assignDriverToTemplate`, `toggleTemplateStatus`, `deleteRecurringScheduleTemplate`, `pauseScheduleRun`, `resumeScheduleRun`, and the `deleteScheduleRun` fallback path.
+
+## 3. Server Temporary Ban, Resume & Cascade Delete Authority
+- **Database Migrations** (`20261225000003_server_ban_and_delete_operator.sql`, `20261225000004_fix_delete_operator_booking_seats.sql`):
+  - Added `ban_reason`, `banned_at`, and `ban_snapshot` on `public.users` (guarded inside `prevent_role_escalation()`), blocked suspended operators in `operator_owns_vehicle()` and vehicle/schedule RLS/RPCs, and added `server` `SELECT` policies on `recurring_schedule_templates` and `schedules`.
+  - Added `server_ban_operator(p_operator_id, p_reason)` to snapshot and hide/pause active vehicles, routes, recurring templates, upcoming departures, and broadcasts; `server_resume_operator(p_operator_id)` to restore snapshot items and backfill the 14-day rolling schedule horizon; and updated `server_update_operator_status` to delegate through them.
+  - Added atomic `server_delete_operator(p_operator_id)` to remove all operator-related data (`broadcast_notifications`, `trip_locations`, `booking_seats`, `booking_events`, `booking_vehicles`, `bookings`, `schedules`, `recurring_schedule_templates`, `vehicles`, `route_stops`, `routes`, unused operator-created `locations`, and the operator profile row) and revoke driver access for exclusive drivers.
+- **Server Console & Operator Suspension Gate** (`server/actions.ts`, `server/page.tsx`, `ServerClient.tsx`, `operator/page.tsx`, `operator/actions.ts`, `operator/fleet/page.tsx`, `operator/fleet/actions.ts`):
+  - Added `banOperator`, `resumeOperator`, and `deleteOperator` (including storage photo and Auth user cleanup) with **Ban**, **Resume**, and typed-`DELETE` **Delete** modals showing bus/schedule/template counts.
+  - Clarified `Unauthorized` messages in `/server` to show the currently signed-in email and role (highlighting shared auth cookies across browser tabs).
+  - Rendered an **Account Temporarily Suspended** screen with the ban reason on `/operator` and `/operator/fleet` and rejected operator write mutations while suspended.
+
+## 4. Paused Run Visibility & Simplified Pause Reasons
+- **Track Bus & Active Runs** (`cachedPublicData.ts`, `app/actions.ts`, `HomeClient.tsx`, `bookings/page.tsx`, `bookings/track/[scheduleId]/page.tsx`):
+  - Removed `paused` from `fetchTodaySchedulesFresh` (cache key bumped to `public-today-schedules-v6`), filtered out `paused`/`cancelled` runs in `getTodaySchedules` and `schedulesByDay`, hid **Track Bus Live** on paused bookings, and showed the unavailable state on `/bookings/track/[scheduleId]` when a run is paused or cancelled.
+- **Pause Preset Reasons** (`frontend/src/app/operator/fleet/FleetClient.tsx`):
+  - Simplified `PRESET_REASONS` to `Mechanical Breakdown`, `Road Blockage`, `Driver Unavailability`, and `Other (Custom reason)`.
+
+## 5. Live Navbar Notification Bell, Automatic Refund Notices & 7-Day Retention
+- **Database Migrations** (`20261225000005_server_notifications.sql`, `20261225000006_notify_passengers_on_schedule_pause_cancel.sql`, `20261225000007_purge_notifications_7days.sql`):
+  - Created `public.server_notifications` with Realtime enabled, role-scoped broadcast RLS, and private per-user scoping via `recipient_user_id`.
+  - Added `trg_notify_passengers_on_schedule_disruption` (`AFTER UPDATE OF status, deleted_at ON public.schedules`) to automatically notify every passenger with an active booking when a scheduled bus is paused or cancelled, including the reason, booking reference, and `"Your refund will be processed within 3 to 7 working days."` (7-day expiry).
+  - Added `purge_old_notifications_7days()` with an immediate run and daily `pg_cron` job (`30 20 * * *` UTC / 02:00 AM IST).
+- **UI & Server Console** (`NotificationBell.tsx`, `Navbar.tsx`, `server/page.tsx`, `server/actions.ts`, `ServerClient.tsx`, `database.types.ts`):
+  - Added the live bell icon with unread count badge on desktop and mobile navbars, unique per-instance Realtime channel names (avoiding duplicate-subscribe errors across the two mounted bells), pop-up deduplication, **Allow** permission bar for browser + `sonner` toast pop-ups, and newest-first ordering capped to the last 7 days.
+  - Added a **Notifications** tab in `/server` with `sendServerNotification` (max 7-day expiry) and `deleteServerNotification`, scoped to broadcast notifications.
+
+---
+
 # December 23, 2026 — Operator-Scoped Destination Removal, Exclusive Driver Ownership & Schedule Time Editing
 
 **Date**: December 23, 2026 (2026-12-23)  

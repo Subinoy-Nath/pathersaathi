@@ -237,6 +237,7 @@ export default async function BookingsPage() {
                           (booking.status === 'approved' || schedule?.status === 'in_transit') &&
                           schedule?.status !== 'completed' &&
                           schedule?.status !== 'cancelled' &&
+                          schedule?.status !== 'paused' &&
                           liveScheduleIds.has(booking.schedule_id) && (
                           <Link
                             href={`/bookings/track/${booking.schedule_id}`}

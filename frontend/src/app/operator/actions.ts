@@ -23,10 +23,20 @@ export async function updateBookingStatus(
 
   const supabase = await createClient()
 
-  // 1. Authenticate user
+  // 1. Authenticate user and ensure operator is not suspended
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) {
     return { error: 'Unauthorized' }
+  }
+
+  const { data: actorProfile } = await supabase
+    .from('users')
+    .select('role, verification_status')
+    .eq('id', user.id)
+    .single()
+
+  if (actorProfile?.role === 'operator' && actorProfile.verification_status === 'suspended') {
+    return { error: 'Your operator account is temporarily suspended.' }
   }
 
   if (status === 'cancelled') {

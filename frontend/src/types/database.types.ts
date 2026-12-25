@@ -816,8 +816,68 @@ export type Database = {
           },
         ]
       }
+      server_notifications: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          expires_at: string | null
+          id: string
+          is_active: boolean
+          link_url: string | null
+          message: string
+          recipient_user_id: string | null
+          severity: string
+          target_role: string
+          title: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          expires_at?: string | null
+          id?: string
+          is_active?: boolean
+          link_url?: string | null
+          message: string
+          recipient_user_id?: string | null
+          severity?: string
+          target_role?: string
+          title: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          expires_at?: string | null
+          id?: string
+          is_active?: boolean
+          link_url?: string | null
+          message?: string
+          recipient_user_id?: string | null
+          severity?: string
+          target_role?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "server_notifications_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "server_notifications_recipient_user_id_fkey"
+            columns: ["recipient_user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       users: {
         Row: {
+          ban_reason: string | null
+          ban_snapshot: Json | null
+          banned_at: string | null
           created_at: string
           deleted_at: string | null
           email: string | null
@@ -832,6 +892,9 @@ export type Database = {
           whatsapp_number: string | null
         }
         Insert: {
+          ban_reason?: string | null
+          ban_snapshot?: Json | null
+          banned_at?: string | null
           created_at?: string
           deleted_at?: string | null
           email?: string | null
@@ -846,6 +909,9 @@ export type Database = {
           whatsapp_number?: string | null
         }
         Update: {
+          ban_reason?: string | null
+          ban_snapshot?: Json | null
+          banned_at?: string | null
           created_at?: string
           deleted_at?: string | null
           email?: string | null
@@ -1070,12 +1136,31 @@ export type Database = {
         Returns: undefined
       }
       run_rls_tests: { Args: never; Returns: Json }
+      server_ban_operator: {
+        Args: {
+          p_operator_id: string
+          p_reason?: string
+        }
+        Returns: Json
+      }
+      server_delete_operator: {
+        Args: {
+          p_operator_id: string
+        }
+        Returns: Json
+      }
       server_promote_user_to_operator: {
         Args: {
           p_business_name?: string
           p_identifier: string
           p_name?: string
           p_whatsapp_number?: string
+        }
+        Returns: Json
+      }
+      server_resume_operator: {
+        Args: {
+          p_operator_id: string
         }
         Returns: Json
       }

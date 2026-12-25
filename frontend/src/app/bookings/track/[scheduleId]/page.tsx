@@ -79,6 +79,7 @@ export default function PassengerTrackBusPage({
           .from('schedules')
           .select(`
             id,
+            status,
             departure_time,
             arrival_time,
             station_times,
@@ -104,8 +105,8 @@ export default function PassengerTrackBusPage({
           .eq('id', scheduleId)
           .single()
 
-        if (error || !sched) {
-          console.error('Error fetching schedule metadata:', error)
+        if (error || !sched || sched.status === 'paused' || sched.status === 'cancelled') {
+          if (error) console.error('Error fetching schedule metadata:', error)
           if (isMounted) setMetaNotFound(true)
           return
         }
@@ -177,7 +178,7 @@ export default function PassengerTrackBusPage({
     )
   }
 
-  if (metaNotFound) {
+  if (metaNotFound || tripStatus === 'paused' || tripStatus === 'cancelled') {
     return (
       <div className="min-h-screen bg-[#f8fafb] py-8 px-4 sm:px-6 lg:px-8 pt-24 flex flex-col items-center justify-center">
         <div className="max-w-md w-full bg-white rounded-3xl p-8 border border-gray-200 shadow-md text-center space-y-4">

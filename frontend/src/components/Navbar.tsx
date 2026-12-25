@@ -6,6 +6,7 @@ import { useState, useEffect, useTransition } from 'react'
 import Image from 'next/image'
 import { usePathname } from 'next/navigation'
 import { NAV_LOGO_IMAGE } from '@/lib/staticAssets'
+import NotificationBell from '@/components/common/NotificationBell'
 
 type NavbarProps = {
   user: { id: string; email?: string | null } | null
@@ -94,7 +95,8 @@ export default function Navbar({ user, role }: NavbarProps) {
             </div>
           </div>
 
-          <div className="hidden sm:flex sm:items-center sm:space-x-4">
+          <div className="hidden sm:flex sm:items-center sm:space-x-3">
+            <NotificationBell role={role} userId={user?.id ?? null} />
             {user ? (
               <div className="flex items-center space-x-3">
                 {role === 'operator' && <span className="bg-blue-100 text-blue-800 text-xs px-2 py-1 rounded-full font-semibold">Operator</span>}
@@ -126,8 +128,9 @@ export default function Navbar({ user, role }: NavbarProps) {
             )}
           </div>
 
-          {/* Mobile menu button */}
-          <div className="flex items-center sm:hidden">
+          {/* Mobile notification bell + menu button */}
+          <div className="flex items-center gap-1.5 sm:hidden">
+            <NotificationBell role={role} userId={user?.id ?? null} />
             <button
               onClick={() => setIsMenuOpen(!isMenuOpen)}
               className="relative w-10 h-10 flex flex-col justify-center items-center group z-[60] focus:outline-none"

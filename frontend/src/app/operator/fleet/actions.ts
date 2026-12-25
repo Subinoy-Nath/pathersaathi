@@ -145,15 +145,18 @@ export async function upsertVehicle(formData: FormData) {
     return { success: false, error: 'You must be logged in.' }
   }
 
-  // 2. Verify role = operator
+  // 2. Verify role = operator and not suspended
   const { data: profile } = await supabase
     .from('users')
-    .select('role')
+    .select('role, verification_status')
     .eq('id', user.id)
     .single()
 
   if (profile?.role !== 'operator') {
     return { success: false, error: 'Only operators can manage vehicles.' }
+  }
+  if (profile.verification_status === 'suspended') {
+    return { success: false, error: 'Your operator account is temporarily suspended.' }
   }
 
   // 3. Extract and validate ONLY whitelisted fields
@@ -239,9 +242,10 @@ export async function upsertVehicle(formData: FormData) {
       .from('vehicles')
       .select('owner_id')
       .eq('id', vehicleId)
+      .is('deleted_at', null)
       .single()
 
-    if (existing?.owner_id !== user.id) {
+    if (!existing || existing.owner_id !== user.id) {
       if (uploadedObjectPath) {
         await supabase.storage.from('vehicle-images').remove([uploadedObjectPath]).catch(() => {})
       }
@@ -252,6 +256,7 @@ export async function upsertVehicle(formData: FormData) {
       .from('vehicles')
       .update(payload)
       .eq('id', vehicleId)
+      .eq('owner_id', user.id)
 
     if (updateError) {
       if (uploadedObjectPath) {
@@ -614,12 +619,15 @@ export async function upsertSchedule(
 
   const { data: profile } = await supabase
     .from('users')
-    .select('role')
+    .select('role, verification_status')
     .eq('id', user.id)
     .single()
 
   if (profile?.role !== 'operator') {
     return { success: false, error: 'Only operators can manage schedules.' }
+  }
+  if (profile.verification_status === 'suspended') {
+    return { success: false, error: 'Your operator account is temporarily suspended.' }
   }
 
   // Extract and validate driver_id server-side
@@ -935,12 +943,15 @@ export async function assignDriverToSchedule(
 
   const { data: profile } = await supabase
     .from('users')
-    .select('role')
+    .select('role, verification_status')
     .eq('id', user.id)
     .single()
 
   if (profile?.role !== 'operator') {
     return { success: false, error: 'Only operators can assign drivers to schedules.' }
+  }
+  if (profile.verification_status === 'suspended') {
+    return { success: false, error: 'Your operator account is temporarily suspended.' }
   }
 
   // 2. Validate scheduleId
@@ -1044,12 +1055,15 @@ export async function assignDriverToTemplate(
 
   const { data: profile } = await supabase
     .from('users')
-    .select('role')
+    .select('role, verification_status')
     .eq('id', user.id)
     .single()
 
   if (profile?.role !== 'operator') {
     return { success: false, error: 'Only operators can assign drivers to templates.' }
+  }
+  if (profile.verification_status === 'suspended') {
+    return { success: false, error: 'Your operator account is temporarily suspended.' }
   }
 
   // 2. Validate templateId
@@ -1088,6 +1102,7 @@ export async function assignDriverToTemplate(
       updated_at: nowIso
     })
     .eq('id', templateId)
+    .eq('operator_id', user.id)
 
   if (updateError) {
     return { success: false, error: getSafeErrorMessage(updateError, 'Failed to assign driver to template. Please try again.', 'assignDriverToTemplate') }
@@ -1134,12 +1149,15 @@ export async function createRecurringScheduleTemplate(
 
   const { data: profile } = await supabase
     .from('users')
-    .select('role')
+    .select('role, verification_status')
     .eq('id', user.id)
     .single()
 
   if (profile?.role !== 'operator') {
     return { success: false, error: 'Only operators can manage recurring schedule templates.' }
+  }
+  if (profile.verification_status === 'suspended') {
+    return { success: false, error: 'Your operator account is temporarily suspended.' }
   }
 
   // 2. Extract inputs
@@ -1438,9 +1456,9 @@ export async function toggleTemplateStatus(templateId: string, isPaused?: boolea
   }
   const supabase = await createClient()
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return { success: false, error: 'You must be logged in.' }
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
   }
 
   // Verify ownership
@@ -1448,6 +1466,7 @@ export async function toggleTemplateStatus(templateId: string, isPaused?: boolea
     .from('recurring_schedule_templates')
     .select('id, operator_id, is_paused')
     .eq('id', templateId)
+    .is('deleted_at', null)
     .single()
 
   if (fetchError || !existing || existing.operator_id !== user.id) {
@@ -1465,6 +1484,7 @@ export async function toggleTemplateStatus(templateId: string, isPaused?: boolea
       updated_at: new Date().toISOString()
     })
     .eq('id', templateId)
+    .eq('operator_id', user.id)
 
   if (updateError) {
     return { success: false, error: getSafeErrorMessage(updateError, 'Failed to update template status. Please try again.', 'toggleTemplateStatus') }
@@ -1488,9 +1508,9 @@ export async function deleteRecurringScheduleTemplate(templateId: string) {
   }
   const supabase = await createClient()
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return { success: false, error: 'You must be logged in.' }
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
   }
 
   // Verify ownership
@@ -1498,6 +1518,7 @@ export async function deleteRecurringScheduleTemplate(templateId: string) {
     .from('recurring_schedule_templates')
     .select('id, operator_id')
     .eq('id', templateId)
+    .is('deleted_at', null)
     .single()
 
   if (fetchError || !existing || existing.operator_id !== user.id) {
@@ -1510,6 +1531,7 @@ export async function deleteRecurringScheduleTemplate(templateId: string) {
       deleted_at: new Date().toISOString()
     })
     .eq('id', templateId)
+    .eq('operator_id', user.id)
 
   if (updateError) {
     return { success: false, error: getSafeErrorMessage(updateError, 'Failed to delete schedule template. Please try again.', 'deleteRecurringScheduleTemplate') }
@@ -1535,9 +1557,9 @@ export async function pauseScheduleRun(
   }
   const supabase = await createClient()
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return { success: false, error: 'You must be logged in.' }
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
   }
 
   // 1. Fetch schedule and verify vehicle ownership
@@ -1557,6 +1579,7 @@ export async function pauseScheduleRun(
       )
     `)
     .eq('id', scheduleId)
+    .is('deleted_at', null)
     .single()
 
   if (schedError || !schedule) {
@@ -1642,9 +1665,9 @@ export async function resumeScheduleRun(scheduleId: string) {
   }
   const supabase = await createClient()
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return { success: false, error: 'You must be logged in.' }
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
   }
 
   // 1. Fetch schedule and verify ownership
@@ -1656,6 +1679,7 @@ export async function resumeScheduleRun(scheduleId: string) {
       vehicles ( owner_id )
     `)
     .eq('id', scheduleId)
+    .is('deleted_at', null)
     .single()
 
   if (schedError || !schedule) {
@@ -1734,9 +1758,9 @@ export async function deleteScheduleRun(scheduleId: string) {
   }
   const supabase = await createClient()
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return { success: false, error: 'You must be logged in.' }
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
   }
 
   // 1. Try atomic RPC
@@ -1752,7 +1776,19 @@ export async function deleteScheduleRun(scheduleId: string) {
     return { success: true, message: 'Schedule removed.' }
   }
 
-  // 2. Direct update fallback (for existing databases prior to migration)
+  // 2. Direct update fallback (for existing databases prior to migration) — verify ownership explicitly
+  const { data: schedule } = await supabase
+    .from('schedules')
+    .select('id, vehicles ( owner_id )')
+    .eq('id', scheduleId)
+    .is('deleted_at', null)
+    .single()
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  if (!schedule || (schedule.vehicles as any)?.owner_id !== user.id) {
+    return { success: false, error: 'Unauthorized: You do not own this schedule.' }
+  }
+
   const now = new Date().toISOString()
   const { error: updateError } = await supabase
     .from('schedules')
@@ -1778,6 +1814,7 @@ export async function deleteScheduleRun(scheduleId: string) {
       updated_at: now
     })
     .eq('schedule_id', scheduleId)
+    .eq('operator_id', user.id)
 
   updateTag('schedules')
   revalidatePath('/operator/fleet')
@@ -1949,11 +1986,14 @@ async function requireOperator(
   }
   const { data: profile } = await supabase
     .from('users')
-    .select('role')
+    .select('role, verification_status')
     .eq('id', user.id)
     .single()
   if (profile?.role !== 'operator') {
     return { user: null, error: 'Only operators can manage drivers.' }
+  }
+  if (profile.verification_status === 'suspended') {
+    return { user: null, error: 'Your operator account is temporarily suspended.' }
   }
   return { user, error: null }
 }
@@ -1996,6 +2036,7 @@ export async function assignDriverToVehicle(vehicleId: string, driverId: string 
       updated_at: new Date().toISOString(),
     })
     .eq('id', vehicleId)
+    .eq('owner_id', user.id)
 
   if (updateVehicleError) {
     return { success: false, error: getSafeErrorMessage(updateVehicleError, 'Failed to allot driver to this bus. Please try again.', 'assignDriverToVehicle') }

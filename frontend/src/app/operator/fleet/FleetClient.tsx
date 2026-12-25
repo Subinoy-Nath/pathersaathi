@@ -71,6 +71,7 @@ type FleetClientProps = {
   schedules: any[]
   drivers?: DriverUser[]
   isVerified: boolean
+  todayIstStr?: string
 }
 
 const DAYS_MAP = [
@@ -84,11 +85,9 @@ const DAYS_MAP = [
 ]
 
 const PRESET_REASONS = [
-  'Monsoon Flooding / Waterlogging (Dwarbond / Sonabarighat)',
-  'Mechanical Breakdown / Maintenance',
-  'Landslide / Road Blockage (NH-6 / NH-37)',
+  'Mechanical Breakdown',
+  'Road Blockage',
   'Driver Unavailability',
-  'Administrative Bandh / VIP Movement',
   'Other (Custom reason)',
 ]
 
@@ -129,6 +128,65 @@ function computeDurationInfo(times: Array<{ time: string }>): { mins: number; ov
   return { mins: diff, overnight }
 }
 
+function getIstDateKey(value?: string | null): string {
+  if (!value) return ''
+  const dt = new Date(value)
+  if (isNaN(dt.getTime())) return ''
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(dt)
+}
+
+function getNextIstDateKey(dateKey: string, offsetDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays))
+  return dt.toISOString().slice(0, 10)
+}
+
+function formatScheduleDateInfo(
+  value: string | null | undefined,
+  todayIst: string,
+  tomorrowIst: string
+): {
+  dateKey: string
+  dateLabel: string
+  weekdayLabel: string
+  relativeLabel: 'Today' | 'Tomorrow' | 'Past' | null
+} | null {
+  if (!value) return null
+  const dt = new Date(value)
+  if (isNaN(dt.getTime())) return null
+
+  const dateKey = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(dt)
+
+  const dateLabel = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(dt)
+
+  const weekdayLabel = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+  }).format(dt)
+
+  let relativeLabel: 'Today' | 'Tomorrow' | 'Past' | null = null
+  if (dateKey === todayIst) relativeLabel = 'Today'
+  else if (dateKey === tomorrowIst) relativeLabel = 'Tomorrow'
+  else if (dateKey < todayIst) relativeLabel = 'Past'
+
+  return { dateKey, dateLabel, weekdayLabel, relativeLabel }
+}
+
 export default function FleetClient({
   vehicles,
   ownedRoutes,
@@ -140,6 +198,7 @@ export default function FleetClient({
   schedules,
   drivers = [],
   isVerified,
+  todayIstStr,
 }: FleetClientProps) {
   const router = useRouter()
   const sortedVehicles = useMemo(() => {
@@ -255,24 +314,47 @@ export default function FleetClient({
   const [templateTotalSeats, setTemplateTotalSeats] = useState(32)
   const [templateDriverId, setTemplateDriverId] = useState('')
 
-  // Deduplicate schedules by template_id so we only show one "Runs Daily" row instead of 14 future instances
-  const uniqueSchedules = useMemo(() => {
-    const seenTemplates = new Set<string>()
-    return schedules.filter(s => {
-      if (s.template_id) {
-        if (seenTemplates.has(s.template_id)) return false
-        seenTemplates.add(s.template_id)
-        return true
-      }
-      return true
+  const resolvedTodayIst = useMemo(
+    () =>
+      todayIstStr ||
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date()),
+    [todayIstStr]
+  )
+  const tomorrowIstStr = useMemo(() => getNextIstDateKey(resolvedTodayIst, 1), [resolvedTodayIst])
+
+  const [scheduleDateFilter, setScheduleDateFilter] = useState('')
+
+  // Show every scheduled departure run with its date so operators can pause or delete per date
+  const sortedSchedules = useMemo(() => {
+    return [...schedules].sort((a, b) => {
+      const ta = new Date(a.departure_time).getTime()
+      const tb = new Date(b.departure_time).getTime()
+      if (isNaN(ta) && isNaN(tb)) return 0
+      if (isNaN(ta)) return 1
+      if (isNaN(tb)) return -1
+      return ta - tb
     })
   }, [schedules])
 
-  // Pagination for daily schedules
+  const filteredSchedules = useMemo(() => {
+    if (!scheduleDateFilter) return sortedSchedules
+    return sortedSchedules.filter((s) => getIstDateKey(s.departure_time) === scheduleDateFilter)
+  }, [sortedSchedules, scheduleDateFilter])
+
+  // Pagination for scheduled departures
   const [schedulePage, setSchedulePage] = useState(1)
   const schedulesPerPage = 10
-  const totalSchedulePages = Math.ceil(uniqueSchedules.length / schedulesPerPage)
-  const paginatedSchedules = uniqueSchedules.slice((schedulePage - 1) * schedulesPerPage, schedulePage * schedulesPerPage)
+  const totalSchedulePages = Math.max(1, Math.ceil(filteredSchedules.length / schedulesPerPage))
+  const currentSchedulePage = Math.min(schedulePage, totalSchedulePages)
+  const paginatedSchedules = filteredSchedules.slice(
+    (currentSchedulePage - 1) * schedulesPerPage,
+    currentSchedulePage * schedulesPerPage
+  )
 
   const [templateDrivers, setTemplateDrivers] = useState<Record<string, string | null>>({})
   const [scheduleDrivers, setScheduleDrivers] = useState<Record<string, string | null>>({})
@@ -1016,8 +1098,11 @@ export default function FleetClient({
     setLoading(false)
   }
 
-  const handleDeleteSchedule = async (scheduleId: string) => {
-    if (!window.confirm('Are you sure you want to delete this scheduled run?')) {
+  const handleDeleteSchedule = async (scheduleId: string, label?: string) => {
+    const confirmMsg = label
+      ? `Are you sure you want to delete the scheduled run for ${label}?`
+      : 'Are you sure you want to delete this scheduled run?'
+    if (!window.confirm(confirmMsg)) {
       return
     }
     setLoading(true)
@@ -1132,7 +1217,7 @@ export default function FleetClient({
               }`}
             >
               <span className="material-symbols-outlined text-[18px]">event_available</span>
-              Daily Departures ({uniqueSchedules.length})
+              Scheduled Departures ({schedules.length})
             </button>
             <button
               onClick={() => setScheduleSubTab('templates')}
@@ -1621,7 +1706,7 @@ export default function FleetClient({
               </form>
             )}
 
-            {uniqueSchedules.length === 0 ? (
+            {schedules.length === 0 ? (
               <div className="text-center py-16 bg-white rounded-3xl border-2 border-dashed border-[#bfc9c4]/50 shadow-sm p-6">
                 <span className="material-symbols-outlined text-[54px] text-[#707975] mb-3">event_busy</span>
                 <h3 className="text-xl font-bold text-[#00342b]">No Departures Materialized</h3>
@@ -1638,6 +1723,83 @@ export default function FleetClient({
                 </div>
               </div>
             ) : (
+              <div className="space-y-4">
+                {/* Date Filter Bar */}
+                <div className="bg-white rounded-2xl border border-[#bfc9c4]/20 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                      Filter Date:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { setScheduleDateFilter(''); setSchedulePage(1) }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                        !scheduleDateFilter
+                          ? 'bg-[#00342b] text-white border-[#00342b]'
+                          : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-gray-50'
+                      }`}
+                    >
+                      All Dates
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setScheduleDateFilter(resolvedTodayIst); setSchedulePage(1) }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                        scheduleDateFilter === resolvedTodayIst
+                          ? 'bg-[#00342b] text-white border-[#00342b]'
+                          : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-gray-50'
+                      }`}
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setScheduleDateFilter(tomorrowIstStr); setSchedulePage(1) }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                        scheduleDateFilter === tomorrowIstStr
+                          ? 'bg-[#00342b] text-white border-[#00342b]'
+                          : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-gray-50'
+                      }`}
+                    >
+                      Tomorrow
+                    </button>
+                    <input
+                      type="date"
+                      aria-label="Filter departures by scheduled date"
+                      value={scheduleDateFilter}
+                      onChange={(e) => { setScheduleDateFilter(e.target.value); setSchedulePage(1) }}
+                      className="rounded-xl border border-[#bfc9c4] bg-[#f8fafb] px-3 py-1.5 text-xs font-semibold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe]"
+                    />
+                    {scheduleDateFilter && (
+                      <button
+                        type="button"
+                        onClick={() => { setScheduleDateFilter(''); setSchedulePage(1) }}
+                        className="text-xs font-semibold text-[#006493] hover:underline px-1.5"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <span className="text-xs font-bold text-[#00342b] bg-[#e2f1ec] px-2.5 py-1 rounded-full">
+                    {filteredSchedules.length} departure{filteredSchedules.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+
+                {filteredSchedules.length === 0 ? (
+                  <div className="text-center py-12 bg-white rounded-2xl border border-dashed border-[#bfc9c4]/60 shadow-sm p-6">
+                    <span className="material-symbols-outlined text-[42px] text-[#707975] mb-2">event_busy</span>
+                    <h3 className="text-base font-bold text-[#00342b]">
+                      No departures scheduled for {scheduleDateFilter}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => { setScheduleDateFilter(''); setSchedulePage(1) }}
+                      className="mt-4 bg-[#00342b] text-white px-5 py-2 rounded-xl text-xs font-bold hover:bg-[#065043] transition"
+                    >
+                      Show All Dates
+                    </button>
+                  </div>
+                ) : (
               <div className="glass-card rounded-2xl border border-white/40 overflow-hidden shadow-xl shadow-[#00342b]/5">
                 <div className="overflow-x-auto glass-scroll">
                   <table className="w-full text-left border-collapse block lg:table">
@@ -1645,7 +1807,7 @@ export default function FleetClient({
                       <tr className="bg-[#00342b]/5 border-b border-[#bfc9c4]/30">
                         <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold">Vehicle</th>
                         <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold">Route & Station Times</th>
-                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold">Schedule</th>
+                        <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold">Scheduled Date</th>
                         <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold text-center">Driver</th>
                         <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold text-center">Seats</th>
                         <th className="px-3 xl:px-4 py-3.5 text-xs xl:text-sm text-[#00342b] font-bold text-center">Status</th>
@@ -1717,59 +1879,39 @@ export default function FleetClient({
                               )}
                             </td>
 
-                            {/* Schedule */}
+                            {/* Scheduled Date */}
                             <td className="px-0 lg:px-3 xl:px-4 py-2 lg:py-3.5 block lg:table-cell border-b border-[#bfc9c4]/20 lg:border-none">
-                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Schedule</div>
+                              <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Scheduled Date</div>
                               {(() => {
-                                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                                const tmpl = (s as any).recurring_schedule_templates
-                                const daysOfWeek: number[] | null = tmpl?.days_of_week ?? null
-
-                                if (!s.template_id || daysOfWeek === null) {
-                                  return (
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#00342b] bg-[#afefdd] px-2 py-0.5 rounded-full whitespace-nowrap">
-                                      <span className="material-symbols-outlined text-[13px]">autorenew</span>
-                                      Daily
-                                    </span>
-                                  )
+                                const dateInfo = formatScheduleDateInfo(s.departure_time, resolvedTodayIst, tomorrowIstStr)
+                                if (!dateInfo) {
+                                  return <span className="text-xs text-[#707975] font-medium">—</span>
                                 }
 
-                                if (daysOfWeek.length === 7) {
-                                  return (
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#00342b] bg-[#afefdd] px-2 py-0.5 rounded-full whitespace-nowrap">
-                                      <span className="material-symbols-outlined text-[13px]">autorenew</span>
-                                      Daily
-                                    </span>
-                                  )
-                                }
+                                const badgeClass =
+                                  dateInfo.relativeLabel === 'Today'
+                                    ? 'text-[#00342b] bg-[#afefdd] border border-[#004d40]/15'
+                                    : dateInfo.relativeLabel === 'Tomorrow'
+                                    ? 'text-[#006493] bg-[#cae6ff] border border-[#006493]/15'
+                                    : dateInfo.relativeLabel === 'Past'
+                                    ? 'text-[#707975] bg-[#e1e3e4]'
+                                    : 'text-[#191c1d] bg-[#f2f4f5] border border-[#bfc9c4]/40'
 
-                                // Partial days — render S M T W T F S pills
-                                const DAY_PILLS = [
-                                  { id: 0, label: 'S' },
-                                  { id: 1, label: 'M' },
-                                  { id: 2, label: 'T' },
-                                  { id: 3, label: 'W' },
-                                  { id: 4, label: 'T' },
-                                  { id: 5, label: 'F' },
-                                  { id: 6, label: 'S' },
-                                ]
                                 return (
-                                  <div className="flex items-center gap-0.5">
-                                    {DAY_PILLS.map((d) => {
-                                      const active = daysOfWeek.includes(d.id)
-                                      return (
-                                        <span
-                                          key={d.id}
-                                          className={`w-5 h-5 flex items-center justify-center rounded-full text-[10px] font-bold select-none ${
-                                            active
-                                              ? 'bg-[#00342b] text-white'
-                                              : 'bg-[#e1e3e4] text-[#9aa5a0]'
-                                          }`}
-                                        >
-                                          {d.label}
-                                        </span>
-                                      )
-                                    })}
+                                  <div className="flex flex-col items-start gap-0.5">
+                                    <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${badgeClass}`}>
+                                      <span className="material-symbols-outlined text-[13px]">calendar_today</span>
+                                      {dateInfo.dateLabel}
+                                    </span>
+                                    <span className={`text-[10px] font-semibold pl-1 whitespace-nowrap ${
+                                      dateInfo.relativeLabel === 'Today'
+                                        ? 'text-[#004d40]'
+                                        : dateInfo.relativeLabel === 'Tomorrow'
+                                        ? 'text-[#006493]'
+                                        : 'text-[#707975]'
+                                    }`}>
+                                      {dateInfo.relativeLabel ? `${dateInfo.relativeLabel} · ${dateInfo.weekdayLabel}` : dateInfo.weekdayLabel}
+                                    </span>
                                   </div>
                                 )
                               })()}
@@ -1908,7 +2050,12 @@ export default function FleetClient({
 
                                 {(isScheduled || isPaused) && (
                                   <button
-                                    onClick={() => handleDeleteSchedule(s.id)}
+                                    onClick={() => {
+                                      const dateInfo = formatScheduleDateInfo(s.departure_time, resolvedTodayIst, tomorrowIstStr)
+                                      const busLabel = s.vehicles?.name || 'Bus'
+                                      const confirmLabel = dateInfo ? `${busLabel} on ${dateInfo.dateLabel}` : busLabel
+                                      handleDeleteSchedule(s.id, confirmLabel)
+                                    }}
                                     disabled={loading}
                                     className="p-1.5 rounded-lg text-xs font-bold text-red-600 hover:bg-red-50 hover:text-red-700 border border-red-200 transition flex items-center gap-1 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
                                     title="Delete/Clear this single scheduled departure"
@@ -1934,25 +2081,27 @@ export default function FleetClient({
                 {totalSchedulePages > 1 && (
                   <div className="flex justify-between items-center px-6 py-4 bg-[#f8fafb] border-t border-[#bfc9c4]/30">
                     <span className="text-sm text-[#3f4945] font-medium">
-                      Showing {(schedulePage - 1) * schedulesPerPage + 1} to {Math.min(schedulePage * schedulesPerPage, schedules.length)} of {schedules.length} departures
+                      Showing {(currentSchedulePage - 1) * schedulesPerPage + 1} to {Math.min(currentSchedulePage * schedulesPerPage, filteredSchedules.length)} of {filteredSchedules.length} departures
                     </span>
                     <div className="flex gap-2">
                       <button
                         onClick={() => setSchedulePage(p => Math.max(1, p - 1))}
-                        disabled={schedulePage === 1}
+                        disabled={currentSchedulePage === 1}
                         className="px-4 py-2 border border-[#bfc9c4] rounded-lg text-sm font-semibold text-[#00342b] bg-white hover:bg-[#00342b]/5 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                       >
                         Previous
                       </button>
                       <button
                         onClick={() => setSchedulePage(p => Math.min(totalSchedulePages, p + 1))}
-                        disabled={schedulePage === totalSchedulePages}
+                        disabled={currentSchedulePage === totalSchedulePages}
                         className="px-4 py-2 border border-[#bfc9c4] rounded-lg text-sm font-semibold text-[#00342b] bg-white hover:bg-[#00342b]/5 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                       >
                         Next
                       </button>
                     </div>
                   </div>
+                )}
+              </div>
                 )}
               </div>
             )}
@@ -3100,7 +3249,13 @@ export default function FleetClient({
                 </span>
                 <h3 className="text-2xl font-bold text-[#00342b] mt-2">Pause Departure Run</h3>
                 <p className="text-xs text-[#3f4945] mt-1">
-                  Target: {selectedScheduleToPause.vehicles?.name} • {selectedScheduleToPause.routes?.origin?.name} → {selectedScheduleToPause.routes?.destination?.name}
+                  {(() => {
+                    const dateInfo = formatScheduleDateInfo(selectedScheduleToPause.departure_time, resolvedTodayIst, tomorrowIstStr)
+                    const datePart = dateInfo
+                      ? ` • ${dateInfo.dateLabel}${dateInfo.relativeLabel ? ` (${dateInfo.relativeLabel})` : ''}`
+                      : ''
+                    return `Target: ${selectedScheduleToPause.vehicles?.name} • ${selectedScheduleToPause.routes?.origin?.name} → ${selectedScheduleToPause.routes?.destination?.name}${datePart}`
+                  })()}
                 </p>
               </div>
               <button

@@ -8,9 +8,19 @@ import type { PlatformSettings, HeaderNoticeVariant } from '@/lib/platformSettin
 import {
   addOperator,
   updateOperatorStatus,
+  banOperator,
+  resumeOperator,
+  deleteOperator,
   updateOperatorDetails,
   updatePlatformControls,
+  sendServerNotification,
+  deleteServerNotification,
 } from './actions'
+import type {
+  NotificationSeverity,
+  NotificationTargetRole,
+  ServerNotificationItem,
+} from '@/components/common/NotificationBell'
 
 export interface OperatorRecord {
   id: string
@@ -19,8 +29,12 @@ export interface OperatorRecord {
   phone_number: string | null
   whatsapp_number: string | null
   verification_status: 'unverified' | 'verified' | 'suspended'
+  ban_reason?: string | null
+  banned_at?: string | null
   business_name: string
   vehicle_count: number
+  template_count: number
+  schedule_count: number
   created_at: string
 }
 
@@ -28,6 +42,7 @@ interface ServerClientProps {
   serverAdminName: string
   initialSettings: PlatformSettings
   initialOperators: OperatorRecord[]
+  initialNotifications: ServerNotificationItem[]
 }
 
 const NOTICE_VARIANT_STYLES: Record<
@@ -64,9 +79,20 @@ export default function ServerClient({
   serverAdminName,
   initialSettings,
   initialOperators,
+  initialNotifications,
 }: ServerClientProps) {
   const router = useRouter()
-  const [activeSection, setActiveSection] = useState<'controls' | 'operators'>('controls')
+  const [activeSection, setActiveSection] = useState<'controls' | 'operators' | 'notifications'>('controls')
+
+  // Push / Navbar Notifications state
+  const [notifTitle, setNotifTitle] = useState('')
+  const [notifMessage, setNotifMessage] = useState('')
+  const [notifSeverity, setNotifSeverity] = useState<NotificationSeverity>('info')
+  const [notifTargetRole, setNotifTargetRole] = useState<NotificationTargetRole>('all')
+  const [notifLinkUrl, setNotifLinkUrl] = useState('')
+  const [notifExpiryHours, setNotifExpiryHours] = useState('168')
+  const [sendingNotif, setSendingNotif] = useState(false)
+  const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null)
 
   // Platform Operations Controls state
   const [ticketEnabled, setTicketEnabled] = useState(initialSettings.ticket_booking_enabled)
@@ -104,6 +130,10 @@ export default function ServerClient({
   const [editingOperator, setEditingOperator] = useState<OperatorRecord | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
   const [statusActionId, setStatusActionId] = useState<string | null>(null)
+  const [operatorToBan, setOperatorToBan] = useState<OperatorRecord | null>(null)
+  const [banReasonInput, setBanReasonInput] = useState('')
+  const [operatorToDelete, setOperatorToDelete] = useState<OperatorRecord | null>(null)
+  const [deleteConfirmText, setDeleteConfirmText] = useState('')
 
   const filteredOperators = useMemo(() => {
     const q = operatorSearch.trim().toLowerCase()
@@ -244,6 +274,109 @@ export default function ServerClient({
     }
   }
 
+  const handleResumeOperator = async (operatorId: string) => {
+    setStatusActionId(operatorId)
+    try {
+      const res = await resumeOperator(operatorId)
+      if (res.success) {
+        toast.success(res.message || 'Operator resumed.')
+        router.refresh()
+      } else {
+        toast.error(res.error || 'Failed to resume operator.')
+      }
+    } catch {
+      toast.error('Unexpected error resuming operator.')
+    } finally {
+      setStatusActionId(null)
+    }
+  }
+
+  const handleConfirmBanOperator = async () => {
+    if (!operatorToBan) return
+    setStatusActionId(operatorToBan.id)
+    try {
+      const res = await banOperator(operatorToBan.id, banReasonInput.trim() || undefined)
+      if (res.success) {
+        toast.success(res.message || 'Operator temporarily banned.')
+        setOperatorToBan(null)
+        setBanReasonInput('')
+        router.refresh()
+      } else {
+        toast.error(res.error || 'Failed to ban operator.')
+      }
+    } catch {
+      toast.error('Unexpected error banning operator.')
+    } finally {
+      setStatusActionId(null)
+    }
+  }
+
+  const handleConfirmDeleteOperator = async () => {
+    if (!operatorToDelete || deleteConfirmText.trim() !== 'DELETE') return
+    setStatusActionId(operatorToDelete.id)
+    try {
+      const res = await deleteOperator(operatorToDelete.id)
+      if (res.success) {
+        toast.success(res.message || 'Operator deleted.')
+        setOperatorToDelete(null)
+        setDeleteConfirmText('')
+        router.refresh()
+      } else {
+        toast.error(res.error || 'Failed to delete operator.')
+      }
+    } catch {
+      toast.error('Unexpected error deleting operator.')
+    } finally {
+      setStatusActionId(null)
+    }
+  }
+
+  const handleSendNotification = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSendingNotif(true)
+    try {
+      const hoursNum = notifExpiryHours ? parseInt(notifExpiryHours, 10) : null
+      const res = await sendServerNotification({
+        title: notifTitle,
+        message: notifMessage,
+        severity: notifSeverity,
+        target_role: notifTargetRole,
+        link_url: notifLinkUrl.trim() || undefined,
+        expires_in_hours: hoursNum && !isNaN(hoursNum) ? hoursNum : null,
+      })
+      if (res.success) {
+        toast.success(res.message || 'Notification sent!')
+        setNotifTitle('')
+        setNotifMessage('')
+        setNotifLinkUrl('')
+        router.refresh()
+      } else {
+        toast.error(res.error || 'Could not send notification.')
+      }
+    } catch {
+      toast.error('Unexpected error sending notification.')
+    } finally {
+      setSendingNotif(false)
+    }
+  }
+
+  const handleDeleteNotification = async (id: string) => {
+    setDeletingNotifId(id)
+    try {
+      const res = await deleteServerNotification(id)
+      if (res.success) {
+        toast.success(res.message || 'Notification deleted.')
+        router.refresh()
+      } else {
+        toast.error(res.error || 'Could not delete notification.')
+      }
+    } catch {
+      toast.error('Unexpected error deleting notification.')
+    } finally {
+      setDeletingNotifId(null)
+    }
+  }
+
   const handleEditSubmit = async (formData: FormData) => {
     setSavingEdit(true)
     try {
@@ -299,6 +432,19 @@ export default function ServerClient({
             >
               <span className="material-symbols-outlined">group_add</span>
               <span className="text-sm">Operators ({initialOperators.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSection('notifications')}
+              className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-all ease-in-out text-left ${
+                activeSection === 'notifications'
+                  ? 'bg-[#00affe] text-[#003f5f] font-bold'
+                  : 'text-[#3f4945] hover:bg-[#e6e8e9] hover:translate-x-1 duration-300'
+              }`}
+            >
+              <span className="material-symbols-outlined">notifications_active</span>
+              <span className="text-sm">Notifications ({initialNotifications.length})</span>
             </button>
 
             <Link
@@ -407,6 +553,18 @@ export default function ServerClient({
             >
               <span className="material-symbols-outlined text-[18px]">group_add</span>
               Operators ({initialOperators.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('notifications')}
+              className={`flex-1 py-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                activeSection === 'notifications'
+                  ? 'bg-[#00affe] text-[#003f5f]'
+                  : 'text-[#3f4945]'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[18px]">notifications_active</span>
+              Alerts ({initialNotifications.length})
             </button>
           </div>
 
@@ -802,6 +960,178 @@ export default function ServerClient({
                 </div>
               </div>
             </section>
+          ) : activeSection === 'notifications' ? (
+            /* SERVER NOTIFICATIONS PANEL */
+            <section className="space-y-6">
+              <div>
+                <h2 className="text-xl font-bold text-[#00342b]">Push Navbar Notifications</h2>
+                <p className="text-sm text-[#3f4945]">
+                  Send live notifications to the navbar bell icon. Users who allow pop-up alerts receive an instant on-screen &amp; browser notification.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                <form
+                  onSubmit={handleSendNotification}
+                  className="glass-card rounded-2xl border border-white/40 p-6 shadow-xl shadow-[#00342b]/5 space-y-4"
+                >
+                  <h3 className="text-lg font-bold text-[#00342b] flex items-center gap-2">
+                    <span className="material-symbols-outlined text-[#006493]">send</span>
+                    Compose Notification
+                  </h3>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[#3f4945]">Title *</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={100}
+                      value={notifTitle}
+                      onChange={(e) => setNotifTitle(e.target.value)}
+                      placeholder="e.g., New Silchar ↔ Sribhumi Express Bus!"
+                      className="w-full rounded-xl border border-[#bfc9c4] bg-white px-3.5 py-2.5 text-sm text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[#3f4945]">Message *</label>
+                    <textarea
+                      required
+                      minLength={2}
+                      maxLength={500}
+                      rows={3}
+                      value={notifMessage}
+                      onChange={(e) => setNotifMessage(e.target.value)}
+                      placeholder="Write the full notification message users will see..."
+                      className="w-full rounded-xl border border-[#bfc9c4] bg-white px-3.5 py-2.5 text-sm text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-xs font-semibold text-[#3f4945]">Type</label>
+                      <select
+                        value={notifSeverity}
+                        onChange={(e) => setNotifSeverity(e.target.value as NotificationSeverity)}
+                        className="w-full rounded-xl border border-[#bfc9c4] bg-white px-3 py-2.5 text-sm font-medium text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                      >
+                        <option value="info">Info (Blue)</option>
+                        <option value="success">Update (Green)</option>
+                        <option value="warning">Warning (Amber)</option>
+                        <option value="critical">Alert (Red)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-semibold text-[#3f4945]">Audience</label>
+                      <select
+                        value={notifTargetRole}
+                        onChange={(e) => setNotifTargetRole(e.target.value as NotificationTargetRole)}
+                        className="w-full rounded-xl border border-[#bfc9c4] bg-white px-3 py-2.5 text-sm font-medium text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                      >
+                        <option value="all">Everyone (Public + All Roles)</option>
+                        <option value="customer">Customers Only</option>
+                        <option value="operator">Operators Only</option>
+                        <option value="driver">Drivers Only</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-xs font-semibold text-[#3f4945]">
+                        Optional Link (internal)
+                      </label>
+                      <input
+                        type="text"
+                        value={notifLinkUrl}
+                        onChange={(e) => setNotifLinkUrl(e.target.value)}
+                        placeholder="/bookings or /operator"
+                        className="w-full rounded-xl border border-[#bfc9c4] bg-white px-3.5 py-2.5 text-sm text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-semibold text-[#3f4945]">
+                        Auto-expire
+                      </label>
+                      <select
+                        value={notifExpiryHours}
+                        onChange={(e) => setNotifExpiryHours(e.target.value)}
+                        className="w-full rounded-xl border border-[#bfc9c4] bg-white px-3 py-2.5 text-sm font-medium text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                      >
+                        <option value="6">After 6 hours</option>
+                        <option value="24">After 24 hours</option>
+                        <option value="72">After 3 days</option>
+                        <option value="168">After 7 days (max)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={sendingNotif}
+                    className="w-full button-gradient text-white px-6 py-3 rounded-xl font-bold text-sm shadow-md hover:opacity-90 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                  >
+                    <span className={`material-symbols-outlined text-[18px] ${sendingNotif ? 'animate-spin' : ''}`}>
+                      {sendingNotif ? 'progress_activity' : 'notifications_active'}
+                    </span>
+                    {sendingNotif ? 'Sending...' : 'Send Live Notification'}
+                  </button>
+                </form>
+
+                <div className="glass-card rounded-2xl border border-white/40 p-6 shadow-xl shadow-[#00342b]/5 space-y-4">
+                  <h3 className="text-lg font-bold text-[#00342b]">
+                    Sent Notifications ({initialNotifications.length})
+                  </h3>
+
+                  {initialNotifications.length === 0 ? (
+                    <div className="py-12 text-center text-sm text-[#707975]">
+                      No notifications have been sent yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
+                      {initialNotifications.map((n) => {
+                        const style = NOTICE_VARIANT_STYLES[n.severity] || NOTICE_VARIANT_STYLES.info
+                        const isDeleting = deletingNotifId === n.id
+                        return (
+                          <div
+                            key={n.id}
+                            className="p-4 rounded-xl bg-white border border-[#bfc9c4]/30 flex items-start justify-between gap-3"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${style.badgeClass}`}>
+                                  {n.severity}
+                                </span>
+                                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#f2f4f5] text-[#3f4945]">
+                                  {n.target_role === 'all' ? 'Everyone' : n.target_role}
+                                </span>
+                              </div>
+                              <p className="text-sm font-bold text-[#00342b]">{n.title}</p>
+                              <p className="text-xs text-[#3f4945] leading-relaxed break-words">{n.message}</p>
+                              {n.link_url && (
+                                <p className="text-[11px] font-mono text-[#006493]">Link: {n.link_url}</p>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => handleDeleteNotification(n.id)}
+                              className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition shrink-0 disabled:opacity-50"
+                              title="Delete notification"
+                            >
+                              <span className={`material-symbols-outlined text-[18px] ${isDeleting ? 'animate-spin' : ''}`}>
+                                {isDeleting ? 'progress_activity' : 'delete'}
+                              </span>
+                            </button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
           ) : (
             /* OPERATOR MANAGEMENT PANEL */
             <section className="space-y-5">
@@ -837,7 +1167,7 @@ export default function ServerClient({
                   >
                     <option value="all">All Status</option>
                     <option value="verified">Verified</option>
-                    <option value="suspended">Suspended</option>
+                    <option value="suspended">Banned / Suspended</option>
                     <option value="unverified">Unverified</option>
                   </select>
                 </div>
@@ -918,26 +1248,38 @@ export default function ServerClient({
                                 <div>WhatsApp: {op.whatsapp_number || 'N/A'}</div>
                               </td>
                               <td className="px-0 md:px-6 py-2 md:py-4 block md:table-cell md:text-center">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f2f4f5] text-[#00342b] text-xs font-bold">
-                                  {op.vehicle_count} Bus{op.vehicle_count === 1 ? '' : 'es'}
-                                </span>
+                                <div className="flex flex-col items-start md:items-center gap-1">
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f2f4f5] text-[#00342b] text-xs font-bold">
+                                    {op.vehicle_count} Bus{op.vehicle_count === 1 ? '' : 'es'}
+                                  </span>
+                                  <span className="text-[11px] text-[#707975]">
+                                    {op.schedule_count} run{op.schedule_count === 1 ? '' : 's'} · {op.template_count} template{op.template_count === 1 ? '' : 's'}
+                                  </span>
+                                </div>
                               </td>
                               <td className="px-0 md:px-6 py-2 md:py-4 block md:table-cell">
-                                <span
-                                  className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
-                                    op.verification_status === 'verified'
-                                      ? 'bg-green-100 text-green-700'
-                                      : op.verification_status === 'suspended'
-                                      ? 'bg-red-100 text-red-700'
-                                      : 'bg-yellow-100 text-yellow-800'
-                                  }`}
-                                >
-                                  {op.verification_status}
-                                </span>
+                                <div className="flex flex-col items-start gap-1">
+                                  <span
+                                    className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
+                                      op.verification_status === 'verified'
+                                        ? 'bg-green-100 text-green-700'
+                                        : op.verification_status === 'suspended'
+                                        ? 'bg-red-100 text-red-700'
+                                        : 'bg-yellow-100 text-yellow-800'
+                                    }`}
+                                  >
+                                    {op.verification_status === 'suspended' ? 'Banned / Suspended' : op.verification_status}
+                                  </span>
+                                  {op.verification_status === 'suspended' && op.ban_reason && (
+                                    <span className="text-[11px] text-red-700 max-w-[180px] truncate" title={op.ban_reason}>
+                                      {op.ban_reason}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="px-0 md:px-6 py-2 md:py-4 block md:table-cell">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  {op.verification_status !== 'verified' && (
+                                  {op.verification_status === 'unverified' && (
                                     <button
                                       type="button"
                                       disabled={isBusy}
@@ -950,17 +1292,31 @@ export default function ServerClient({
                                       {isBusy ? 'Processing...' : 'Verify'}
                                     </button>
                                   )}
+                                  {op.verification_status === 'suspended' && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleResumeOperator(op.id)}
+                                      className="px-3 py-1.5 rounded-lg bg-green-600 text-white text-xs font-bold hover:bg-green-700 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1"
+                                    >
+                                      <span className={`material-symbols-outlined text-[14px] ${isBusy ? 'animate-spin' : ''}`}>
+                                        {isBusy ? 'progress_activity' : 'play_arrow'}
+                                      </span>
+                                      {isBusy ? 'Processing...' : 'Resume'}
+                                    </button>
+                                  )}
                                   {op.verification_status !== 'suspended' && (
                                     <button
                                       type="button"
                                       disabled={isBusy}
-                                      onClick={() => handleStatusChange(op.id, 'suspended')}
-                                      className="px-3 py-1.5 rounded-lg bg-red-100 text-red-700 text-xs font-bold hover:bg-red-200 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1"
+                                      onClick={() => {
+                                        setBanReasonInput('')
+                                        setOperatorToBan(op)
+                                      }}
+                                      className="px-3 py-1.5 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold hover:bg-amber-200 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1"
                                     >
-                                      {isBusy && (
-                                        <span className="material-symbols-outlined animate-spin text-[14px]">progress_activity</span>
-                                      )}
-                                      {isBusy ? 'Processing...' : 'Suspend'}
+                                      <span className="material-symbols-outlined text-[14px]">block</span>
+                                      Ban
                                     </button>
                                   )}
                                   <button
@@ -969,6 +1325,18 @@ export default function ServerClient({
                                     className="px-3 py-1.5 rounded-lg bg-[#e6e8e9] text-[#00342b] text-xs font-bold hover:bg-[#d8dbdc] transition"
                                   >
                                     Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setDeleteConfirmText('')
+                                      setOperatorToDelete(op)
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-red-100 text-red-700 border border-red-200 text-xs font-bold hover:bg-red-200 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1"
+                                  >
+                                    <span className="material-symbols-outlined text-[14px]">delete_forever</span>
+                                    Delete
                                   </button>
                                 </div>
                               </td>
@@ -1255,6 +1623,144 @@ export default function ServerClient({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Temporarily Ban Operator Modal */}
+      {operatorToBan && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-amber-200 overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 bg-amber-50 border-b border-amber-200/70">
+              <div className="flex items-center gap-2 text-amber-900">
+                <span className="material-symbols-outlined">block</span>
+                <h3 className="text-lg font-bold">Temporarily Ban Operator</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOperatorToBan(null)}
+                disabled={statusActionId === operatorToBan.id}
+                className="p-1.5 rounded-lg text-gray-500 hover:bg-amber-100 transition"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="p-3.5 rounded-xl bg-[#f8fafb] border border-[#bfc9c4]/30 text-sm">
+                <p className="font-bold text-[#00342b]">{operatorToBan.name}</p>
+                <p className="text-xs text-[#3f4945] mt-0.5">
+                  {operatorToBan.email || operatorToBan.phone_number || 'Operator account'}
+                </p>
+                <p className="text-xs text-amber-800 font-semibold mt-2">
+                  Will hide {operatorToBan.vehicle_count} bus(es) and pause {operatorToBan.schedule_count} schedule(s) &amp; {operatorToBan.template_count} template(s). You can resume them later.
+                </p>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-[#3f4945]">
+                  Reason (optional, shown to operator)
+                </label>
+                <textarea
+                  rows={2}
+                  value={banReasonInput}
+                  onChange={(e) => setBanReasonInput(e.target.value)}
+                  placeholder="e.g., Permit verification pending or policy violation..."
+                  className="w-full rounded-xl border border-[#bfc9c4] px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-amber-400"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setOperatorToBan(null)}
+                  disabled={statusActionId === operatorToBan.id}
+                  className="px-5 py-2.5 rounded-xl bg-[#e6e8e9] text-[#00342b] font-semibold text-sm hover:bg-[#d8dbdc] transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={statusActionId === operatorToBan.id}
+                  onClick={handleConfirmBanOperator}
+                  className="px-6 py-2.5 rounded-xl bg-amber-600 text-white font-bold text-sm hover:bg-amber-700 transition disabled:opacity-60 flex items-center gap-2"
+                >
+                  <span className={`material-symbols-outlined text-[18px] ${statusActionId === operatorToBan.id ? 'animate-spin' : ''}`}>
+                    {statusActionId === operatorToBan.id ? 'progress_activity' : 'block'}
+                  </span>
+                  {statusActionId === operatorToBan.id ? 'Banning...' : 'Confirm Ban'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Permanently Delete Operator Modal */}
+      {operatorToDelete && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-red-200 overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 bg-red-50 border-b border-red-200/70">
+              <div className="flex items-center gap-2 text-red-700">
+                <span className="material-symbols-outlined">delete_forever</span>
+                <h3 className="text-lg font-bold">Delete Operator Permanently</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOperatorToDelete(null)}
+                disabled={statusActionId === operatorToDelete.id}
+                className="p-1.5 rounded-lg text-gray-500 hover:bg-red-100 transition"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-1.5">
+                <p className="font-bold text-sm text-red-800">{operatorToDelete.name}</p>
+                <p>{operatorToDelete.email || operatorToDelete.phone_number}</p>
+                <p className="pt-1 leading-relaxed">
+                  This permanently removes <strong>{operatorToDelete.vehicle_count} bus(es)</strong>, <strong>{operatorToDelete.schedule_count} schedule(s)</strong>, <strong>{operatorToDelete.template_count} template(s)</strong>, custom routes, route stops, unused custom destinations, broadcasts, seat locks, GPS logs, bookings on their fleet, uploaded photos, and their login account. Exclusive drivers lose driver access.
+                </p>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-[#3f4945]">
+                  Type <span className="font-mono font-bold text-red-700">DELETE</span> to confirm
+                </label>
+                <input
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE"
+                  className="w-full rounded-xl border border-red-300 px-3.5 py-2.5 text-sm font-mono outline-none focus:ring-2 focus:ring-red-400"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setOperatorToDelete(null)}
+                  disabled={statusActionId === operatorToDelete.id}
+                  className="px-5 py-2.5 rounded-xl bg-[#e6e8e9] text-[#00342b] font-semibold text-sm hover:bg-[#d8dbdc] transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={statusActionId === operatorToDelete.id || deleteConfirmText.trim() !== 'DELETE'}
+                  onClick={handleConfirmDeleteOperator}
+                  className="px-6 py-2.5 rounded-xl bg-red-600 text-white font-bold text-sm hover:bg-red-700 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                >
+                  <span className={`material-symbols-outlined text-[18px] ${statusActionId === operatorToDelete.id ? 'animate-spin' : ''}`}>
+                    {statusActionId === operatorToDelete.id ? 'progress_activity' : 'delete_forever'}
+                  </span>
+                  {statusActionId === operatorToDelete.id ? 'Deleting...' : 'Delete Everything'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

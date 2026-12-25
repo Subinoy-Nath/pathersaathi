@@ -827,15 +827,22 @@ export async function getTodaySchedules(fresh = false): Promise<{
     (recentTelemetry || []).map((row) => row.schedule_id).filter(Boolean)
   )
 
+  // Never expose paused or cancelled schedules in Track Bus / Active Runs
+  const activeRawSchedules = (rawSchedules || []).filter(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (s: any) => s.status !== 'paused' && s.status !== 'cancelled'
+  )
+
   // Arrange buses in real time so live/boarding and the soonest upcoming bus appear first serially
-  const sortedSchedules = sortSchedulesByRealtime(rawSchedules, Date.now())
+  const sortedSchedules = sortSchedulesByRealtime(activeRawSchedules, Date.now())
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const formatted = sortedSchedules.map((schedule: any) => {
     const hasLiveLocation =
       liveScheduleIds.has(schedule.id) &&
       schedule.status !== 'completed' &&
-      schedule.status !== 'cancelled'
+      schedule.status !== 'cancelled' &&
+      schedule.status !== 'paused'
 
     if (!schedule.vehicles) {
       return {

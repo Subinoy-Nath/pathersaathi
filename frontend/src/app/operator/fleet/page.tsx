@@ -34,7 +34,7 @@ export default async function FleetPage() {
   ] = await Promise.all([
     supabase
       .from('users')
-      .select('name, role, verification_status')
+      .select('name, role, verification_status, ban_reason')
       .eq('id', user.id)
       .single(),
     supabase
@@ -126,6 +126,33 @@ export default async function FleetPage() {
       ),
   ])
 
+  if (profile?.verification_status === 'suspended') {
+    return (
+      <div className="p-8 text-center min-h-screen bg-[#f8fafb] flex flex-col justify-center items-center pt-20">
+        <div className="glass-card max-w-lg w-full p-8 rounded-2xl border border-red-200 bg-white shadow-xl space-y-4">
+          <div className="w-16 h-16 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
+            <span className="material-symbols-outlined text-4xl">block</span>
+          </div>
+          <h1 className="text-2xl font-bold text-red-700">Account Temporarily Suspended</h1>
+          <p className="text-[#3f4945] text-sm leading-relaxed">
+            Your operator account has been temporarily suspended by the server administrator. Fleet management is disabled and your buses and upcoming departures are paused until resumed.
+          </p>
+          {profile.ban_reason && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 text-left">
+              <strong className="font-bold">Reason:</strong> {profile.ban_reason}
+            </div>
+          )}
+          <p className="text-xs text-[#707975]">
+            Please contact <span className="font-semibold text-[#00342b]">support@pathersaathi.in</span> to resolve this and resume operations.
+          </p>
+          <Link href="/" className="inline-block mt-2 bg-[#00342b] text-white px-6 py-2.5 rounded-xl font-semibold text-sm hover:bg-[#004d40] transition">
+            Return Home
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
   const vehicles = (rawVehicles || []).sort((a, b) =>
     (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' })
   )
@@ -156,6 +183,14 @@ export default async function FleetPage() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let schedules: any[] = []
 
+  const todayIstStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+  const startOfTodayIstIso = new Date(`${todayIstStr}T00:00:00+05:30`).toISOString()
+
   if (vehicleIds.length > 0) {
     const { data: schedulesData } = await supabase
       .from('schedules')
@@ -185,8 +220,9 @@ export default async function FleetPage() {
       `)
       .in('vehicle_id', vehicleIds)
       .is('deleted_at', null)
-      .order('departure_time', { ascending: false })
-      .limit(100)
+      .or(`departure_time.gte.${startOfTodayIstIso},status.eq.in_transit`)
+      .order('departure_time', { ascending: true })
+      .limit(500)
 
     if (schedulesData) {
       schedules = schedulesData
@@ -253,6 +289,7 @@ export default async function FleetPage() {
             schedules={schedules}
             drivers={drivers}
             isVerified={profile?.verification_status === 'verified'}
+            todayIstStr={todayIstStr}
           />
         </main>
       </div>

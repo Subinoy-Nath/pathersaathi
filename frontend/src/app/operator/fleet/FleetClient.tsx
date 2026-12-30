@@ -11,6 +11,7 @@ import {
   deleteLocation,
   upsertSchedule,
   updateScheduleTimes,
+  changeScheduleBus,
   upsertRouteStops,
   createRecurringScheduleTemplate,
   toggleTemplateStatus,
@@ -27,11 +28,21 @@ import {
   addDriverAccount,
   removeDriver,
   toggleVehicleSeatBooking,
+  updateVehiclesAdvanceBookingLimit,
   uploadVehicleGalleryPhoto,
   cleanupUploadedVehiclePhotos
 } from './actions'
 import Link from 'next/link'
 import { getVehicleImages } from '@/lib/vehicleImages'
+import {
+  MAX_ADVANCE_BOOKING_DAYS,
+  MIN_ADVANCE_BOOKING_DAYS,
+  addCalendarDays,
+  formatAdvanceBookingLimitLabel,
+  formatIstDisplayDate,
+  normalizeAdvanceBookingDays,
+  parseAdvanceBookingDaysInput,
+} from '@/lib/advanceBooking'
 import SeatLayoutEditor from '@/components/operator/SeatLayoutEditor'
 import EditVehicleModal from '@/components/operator/EditVehicleModal'
 import VehiclePhotoUploadField, { type VehiclePhotoItem } from '@/components/operator/VehiclePhotoUploadField'
@@ -243,6 +254,20 @@ export default function FleetClient({
   } | null>(null)
   const [editTimesError, setEditTimesError] = useState<string | null>(null)
 
+  // Change bus for selected schedule modal state
+  const [changeBusTarget, setChangeBusTarget] = useState<{
+    scheduleId: string
+    currentVehicleId: string
+    currentVehicleName: string
+    currentVehicleReg: string | null
+    routeLabel: string
+    departureLabel: string
+    bookedSeats: number
+    newVehicleId: string
+    reason: string
+  } | null>(null)
+  const [changeBusError, setChangeBusError] = useState<string | null>(null)
+
   // ── Intermediate stops state ──────────────────────────────────────────────
   // Stops being built in the "Add Route" form
   type StopEntry = { location_id: string | null; custom_name: string }
@@ -373,6 +398,13 @@ export default function FleetClient({
   const [result, setResult] = useState<{ success?: boolean; error?: string; message?: string } | null>(null)
   const [togglingSeatBookingId, setTogglingSeatBookingId] = useState<string | null>(null)
   const [seatBookingOverrides, setSeatBookingOverrides] = useState<Record<string, boolean>>({})
+  const [advanceLimitOverrides, setAdvanceLimitOverrides] = useState<Record<string, number | null>>({})
+  const [advanceScope, setAdvanceScope] = useState<'all' | 'selected'>('all')
+  const [selectedAdvanceVehicleIds, setSelectedAdvanceVehicleIds] = useState<string[]>([])
+  const [advanceLimitMode, setAdvanceLimitMode] = useState<'limited' | 'unlimited'>('limited')
+  const [advanceDaysInput, setAdvanceDaysInput] = useState<string>('2')
+  const [applyingAdvanceLimit, setApplyingAdvanceLimit] = useState(false)
+  const [updatingAdvanceVehicleId, setUpdatingAdvanceVehicleId] = useState<string | null>(null)
   const [addBusPhotoItems, setAddBusPhotoItems] = useState<VehiclePhotoItem[]>([])
   const [addBusPhotoError, setAddBusPhotoError] = useState<string | null>(null)
   const [addBusPhotoKey, setAddBusPhotoKey] = useState(0)
@@ -385,11 +417,22 @@ export default function FleetClient({
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'vehicles' },
         (payload) => {
-          const updated = payload.new as { id?: string; seat_booking_enabled?: boolean }
-          if (updated?.id && typeof updated.seat_booking_enabled === 'boolean') {
+          const updated = payload.new as {
+            id?: string
+            seat_booking_enabled?: boolean
+            advance_booking_days?: number | null
+          }
+          if (!updated?.id) return
+          if (typeof updated.seat_booking_enabled === 'boolean') {
             setSeatBookingOverrides((prev) => ({
               ...prev,
               [updated.id!]: updated.seat_booking_enabled!,
+            }))
+          }
+          if ('advance_booking_days' in updated) {
+            setAdvanceLimitOverrides((prev) => ({
+              ...prev,
+              [updated.id!]: normalizeAdvanceBookingDays(updated.advance_booking_days),
             }))
           }
         }
@@ -400,6 +443,121 @@ export default function FleetClient({
       supabase.removeChannel(channel)
     }
   }, [])
+
+  const getEffectiveAdvanceBookingDays = (vehicle: {
+    id: string
+    advance_booking_days?: number | null
+  }): number | null => {
+    if (vehicle.id in advanceLimitOverrides) {
+      return advanceLimitOverrides[vehicle.id]
+    }
+    return normalizeAdvanceBookingDays(vehicle.advance_booking_days)
+  }
+
+  const toggleAdvanceVehicleSelection = (vehicleId: string) => {
+    setSelectedAdvanceVehicleIds((prev) =>
+      prev.includes(vehicleId) ? prev.filter((id) => id !== vehicleId) : [...prev, vehicleId]
+    )
+  }
+
+  const handleApplyAdvanceLimit = async () => {
+    if (applyingAdvanceLimit) return
+    setResult(null)
+
+    let targetDays: number | null = null
+    if (advanceLimitMode === 'limited') {
+      const parsed = parseAdvanceBookingDaysInput(advanceDaysInput)
+      if (!parsed.valid || parsed.days === null) {
+        setResult({
+          error: parsed.valid
+            ? `Please enter a whole number between ${MIN_ADVANCE_BOOKING_DAYS} and ${MAX_ADVANCE_BOOKING_DAYS} days, or choose "No Limit".`
+            : parsed.error,
+        })
+        return
+      }
+      targetDays = parsed.days
+    }
+
+    if (advanceScope === 'selected' && selectedAdvanceVehicleIds.length === 0) {
+      setResult({ error: 'Please select at least one bus to apply this advance booking limit.' })
+      return
+    }
+
+    setApplyingAdvanceLimit(true)
+    try {
+      const res = await updateVehiclesAdvanceBookingLimit({
+        scope: advanceScope,
+        vehicleIds: advanceScope === 'selected' ? selectedAdvanceVehicleIds : undefined,
+        advanceBookingDays: targetDays,
+      })
+
+      if (!res.success) {
+        setResult({ error: res.error || 'Could not update advance seat booking limit.' })
+      } else {
+        const updatedIds = res.updated_vehicle_ids || []
+        if (updatedIds.length > 0) {
+          setAdvanceLimitOverrides((prev) => {
+            const next = { ...prev }
+            for (const id of updatedIds) {
+              next[id] = res.advance_booking_days ?? null
+            }
+            return next
+          })
+        }
+        const label = formatAdvanceBookingLimitLabel(res.advance_booking_days)
+        const count = res.updated_count ?? updatedIds.length
+        setResult({
+          success: true,
+          message: `Advance seat booking set to "${label}" for ${count} ${count === 1 ? 'bus' : 'buses'}.`,
+        })
+        router.refresh()
+      }
+    } catch {
+      setResult({ error: 'Unexpected error updating advance seat booking limit.' })
+    } finally {
+      setApplyingAdvanceLimit(false)
+    }
+  }
+
+  const handleSingleVehicleAdvanceLimitChange = async (
+    vehicleId: string,
+    rawValue: string
+  ) => {
+    if (updatingAdvanceVehicleId === vehicleId) return
+    const currentVehicle = sortedVehicles.find((v) => v.id === vehicleId)
+    const previousLimit = currentVehicle ? getEffectiveAdvanceBookingDays(currentVehicle) : null
+    const nextLimit = rawValue === 'unlimited' ? null : Number(rawValue)
+
+    if (nextLimit !== null && (!Number.isInteger(nextLimit) || nextLimit < 0 || nextLimit > MAX_ADVANCE_BOOKING_DAYS)) {
+      return
+    }
+
+    setUpdatingAdvanceVehicleId(vehicleId)
+    setResult(null)
+    setAdvanceLimitOverrides((prev) => ({ ...prev, [vehicleId]: nextLimit }))
+    try {
+      const res = await updateVehiclesAdvanceBookingLimit({
+        scope: 'selected',
+        vehicleIds: [vehicleId],
+        advanceBookingDays: nextLimit,
+      })
+      if (!res.success) {
+        setAdvanceLimitOverrides((prev) => ({ ...prev, [vehicleId]: previousLimit }))
+        setResult({ error: res.error || 'Could not update advance booking limit.' })
+      } else {
+        setResult({
+          success: true,
+          message: `Updated ${currentVehicle?.name || 'bus'} advance booking to "${formatAdvanceBookingLimitLabel(nextLimit)}".`,
+        })
+        router.refresh()
+      }
+    } catch {
+      setAdvanceLimitOverrides((prev) => ({ ...prev, [vehicleId]: previousLimit }))
+      setResult({ error: 'Unexpected error updating advance booking limit.' })
+    } finally {
+      setUpdatingAdvanceVehicleId(null)
+    }
+  }
 
   const handleToggleSeatBooking = async (vehicleId: string, currentEnabled: boolean) => {
     if (togglingSeatBookingId === vehicleId) return
@@ -784,8 +942,12 @@ export default function FleetClient({
       setResult({ error: 'Please select at least one day of the week.' })
       return
     }
-    if (templateStationTimes.length < 2 || templateStationTimes.some((s) => !s.time)) {
-      setResult({ error: 'Please enter arrival times for all stations including origin and destination.' })
+    if (
+      templateStationTimes.length < 2 ||
+      !templateStationTimes[0].time ||
+      !templateStationTimes[templateStationTimes.length - 1].time
+    ) {
+      setResult({ error: 'Please enter departure and arrival times for origin and destination. Intermediate stop times are optional.' })
       return
     }
 
@@ -974,8 +1136,21 @@ export default function FleetClient({
     if (!editTimesTarget) return
     setEditTimesError(null)
 
-    if (editTimesTarget.stationTimes.some((st) => !/^\d{2}:\d{2}$/.test(st.time))) {
-      setEditTimesError('Please enter a valid time for every station.')
+    const firstTime = editTimesTarget.stationTimes[0]?.time || ''
+    const lastTime = editTimesTarget.stationTimes[editTimesTarget.stationTimes.length - 1]?.time || ''
+    if (!/^\d{2}:\d{2}$/.test(firstTime) || !/^\d{2}:\d{2}$/.test(lastTime)) {
+      setEditTimesError('Please enter valid times for origin and destination. Intermediate stop times are optional.')
+      return
+    }
+    const hasInvalidIntermediate = editTimesTarget.stationTimes.some(
+      (st, idx) =>
+        idx > 0 &&
+        idx < editTimesTarget.stationTimes.length - 1 &&
+        st.time.trim() !== '' &&
+        !/^\d{2}:\d{2}$/.test(st.time.trim())
+    )
+    if (hasInvalidIntermediate) {
+      setEditTimesError('Intermediate stop times must be valid (HH:MM) or left blank.')
       return
     }
 
@@ -997,6 +1172,60 @@ export default function FleetClient({
       }
     } catch {
       setEditTimesError('Failed to update schedule times. Please try again.')
+    }
+    setLoading(false)
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const openChangeBusModal = (s: any) => {
+    const originName = s.routes?.origin?.name || 'Origin'
+    const destName = s.routes?.destination?.name || 'Destination'
+    const dateInfo = formatScheduleDateInfo(s.departure_time, resolvedTodayIst, tomorrowIstStr)
+    const timeLabel = toIstHHMM(s.departure_time)
+    const bookedSeats = Math.max(0, (s.total_seats || 0) - (s.available_seats || 0))
+    const defaultReplacement = sortedVehicles.find(
+      (v) => v.id !== s.vehicle_id && (v.capacity_seats || 0) >= bookedSeats
+    )
+
+    setChangeBusError(null)
+    setChangeBusTarget({
+      scheduleId: s.id,
+      currentVehicleId: s.vehicle_id,
+      currentVehicleName: s.vehicles?.name || 'Current Bus',
+      currentVehicleReg: s.vehicles?.registration_number || null,
+      routeLabel: `${originName} → ${destName}`,
+      departureLabel: dateInfo ? `${dateInfo.dateLabel} · ${timeLabel} IST` : `${timeLabel} IST`,
+      bookedSeats,
+      newVehicleId: defaultReplacement?.id || '',
+      reason: '',
+    })
+  }
+
+  const handleSaveChangeBus = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!changeBusTarget) return
+    if (!changeBusTarget.newVehicleId) {
+      setChangeBusError('Please select a replacement bus from your fleet.')
+      return
+    }
+    setLoading(true)
+    setChangeBusError(null)
+    try {
+      const res = await changeScheduleBus({
+        scheduleId: changeBusTarget.scheduleId,
+        newVehicleId: changeBusTarget.newVehicleId,
+        reason: changeBusTarget.reason.trim() || undefined,
+      })
+      if (res.success) {
+        setChangeBusTarget(null)
+        setChangeBusError(null)
+        setResult({ success: true, message: res.message })
+        router.refresh()
+      } else {
+        setChangeBusError(res.error || 'Failed to change bus for this schedule.')
+      }
+    } catch {
+      setChangeBusError('Failed to change bus for this schedule. Please try again.')
     }
     setLoading(false)
   }
@@ -1662,17 +1891,33 @@ export default function FleetClient({
                               {st.name}
                               {isOrigin && <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-[#00342b] bg-[#afefdd] px-2 py-0.5 rounded-full">Origin</span>}
                               {isDest && <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-[#006493] bg-[#cae6ff] px-2 py-0.5 rounded-full">Destination</span>}
+                              {!isOrigin && !isDest && <span className="ml-2 text-[10px] font-semibold text-[#707975]">(Optional)</span>}
                             </span>
                             {/* Time input */}
-                            <input
-                              type="time"
-                              required
-                              value={st.time}
-                              onChange={e => setStationTimes(prev => prev.map((s, i) =>
-                                i === idx ? { ...s, time: e.target.value } : s
-                              ))}
-                              className="border border-[#bfc9c4] bg-white rounded-xl px-3 py-2 text-sm font-mono font-bold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all w-36"
-                            />
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="time"
+                                required={isOrigin || isDest}
+                                value={st.time}
+                                onChange={e => setStationTimes(prev => prev.map((s, i) =>
+                                  i === idx ? { ...s, time: e.target.value } : s
+                                ))}
+                                className="border border-[#bfc9c4] bg-white rounded-xl px-3 py-2 text-sm font-mono font-bold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all w-36"
+                              />
+                              {!isOrigin && !isDest && st.time && (
+                                <button
+                                  type="button"
+                                  onClick={() => setStationTimes(prev => prev.map((s, i) =>
+                                    i === idx ? { ...s, time: '' } : s
+                                  ))}
+                                  title="Clear time (hide stop in between)"
+                                  aria-label={`Clear time for ${st.name}`}
+                                  className="p-1.5 rounded-lg text-[#707975] hover:text-red-600 hover:bg-red-50 transition"
+                                >
+                                  <span className="material-symbols-outlined text-[16px]">close</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
                         )
                       })}
@@ -1865,9 +2110,15 @@ export default function FleetClient({
                                         <span className={`text-xs font-semibold ${isFirst || isLast ? 'text-[#191c1d]' : 'text-[#3f4945]'}`}>
                                           {st.name}
                                         </span>
-                                        <span className="ml-auto font-mono text-[11px] font-bold text-[#006493] bg-[#cae6ff]/60 px-1.5 py-0.5 rounded-full shrink-0">
-                                          {st.time}
-                                        </span>
+                                        {st.time && String(st.time).trim() !== '' ? (
+                                          <span className="ml-auto font-mono text-[11px] font-bold text-[#006493] bg-[#cae6ff]/60 px-1.5 py-0.5 rounded-full shrink-0">
+                                            {st.time}
+                                          </span>
+                                        ) : (
+                                          <span className="ml-auto text-[10px] font-medium text-[#707975] shrink-0">
+                                            No time
+                                          </span>
+                                        )}
                                       </div>
                                     )
                                   })}
@@ -2001,16 +2252,28 @@ export default function FleetClient({
                               <div className="lg:hidden text-[10px] font-bold text-[#3f4945] uppercase tracking-wider mb-1">Actions</div>
                               <div className="flex items-center justify-start lg:justify-center gap-1.5">
                                 {(isScheduled || isPaused) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditScheduleTimes(s)}
-                                    disabled={loading}
-                                    className="px-2 py-1.5 rounded-lg text-[11px] font-bold bg-[#e6f5ff] text-[#006493] hover:bg-[#d1ecff] border border-[#00affe]/30 transition flex items-center gap-1 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
-                                    title="Edit departure & station times"
-                                  >
-                                    <span className="material-symbols-outlined text-[15px]">schedule</span>
-                                    Time
-                                  </button>
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditScheduleTimes(s)}
+                                      disabled={loading}
+                                      className="px-2 py-1.5 rounded-lg text-[11px] font-bold bg-[#e6f5ff] text-[#006493] hover:bg-[#d1ecff] border border-[#00affe]/30 transition flex items-center gap-1 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
+                                      title="Edit departure & station times"
+                                    >
+                                      <span className="material-symbols-outlined text-[15px]">schedule</span>
+                                      Time
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openChangeBusModal(s)}
+                                      disabled={loading}
+                                      className="px-2 py-1.5 rounded-lg text-[11px] font-bold bg-[#e2f1ec] text-[#00342b] hover:bg-[#cde7de] border border-[#004d40]/25 transition flex items-center gap-1 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
+                                      title="Change bus for this schedule and notify booked passengers"
+                                    >
+                                      <span className="material-symbols-outlined text-[15px]">swap_horiz</span>
+                                      Bus
+                                    </button>
+                                  </>
                                 )}
 
                                 {isScheduled && (
@@ -2332,6 +2595,253 @@ export default function FleetClient({
           )}
         </div>
 
+        {/* Operator-wide Advance Seat Booking Window Panel */}
+        {sortedVehicles.length > 0 && (() => {
+          const parsedPreview =
+            advanceLimitMode === 'unlimited'
+              ? { valid: true as const, days: null }
+              : parseAdvanceBookingDaysInput(advanceDaysInput)
+          const previewDays = parsedPreview.valid ? parsedPreview.days : null
+          const previewDateLabel =
+            previewDays !== null
+              ? formatIstDisplayDate(addCalendarDays(resolvedTodayIst, previewDays))
+              : null
+
+          const activeSelectedIds = selectedAdvanceVehicleIds.filter((id) =>
+            sortedVehicles.some((v) => v.id === id)
+          )
+
+          return (
+            <div className="bg-white rounded-2xl border border-[#bfc9c4]/40 overflow-hidden shadow-sm">
+              <div className="bg-[#f2f4f5] px-6 py-3.5 border-b border-[#bfc9c4]/30 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#00342b] uppercase tracking-wider flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[18px] text-[#006493]">date_range</span>
+                  Advance Seat Booking Limit
+                </h3>
+                <span className="text-[11px] font-medium text-[#707975]">
+                  Applies only to your buses (ticket seat booking)
+                </span>
+              </div>
+
+              <div className="p-5 sm:p-6 space-y-5">
+                {/* Step 1: Scope */}
+                <div className="space-y-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                    1. Apply To
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAdvanceScope('all')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
+                        advanceScope === 'all'
+                          ? 'bg-[#00342b] text-white border-[#00342b] shadow-sm'
+                          : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-[#f8fafb]'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[16px]">select_all</span>
+                      All My Buses ({sortedVehicles.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAdvanceScope('selected')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
+                        advanceScope === 'selected'
+                          ? 'bg-[#00342b] text-white border-[#00342b] shadow-sm'
+                          : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-[#f8fafb]'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[16px]">checklist</span>
+                      Selected Buses ({activeSelectedIds.length})
+                    </button>
+                  </div>
+
+                  {advanceScope === 'selected' && (
+                    <div className="mt-3 p-3.5 rounded-xl bg-[#f8fafb] border border-[#bfc9c4]/40 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#3f4945]">
+                        <span>Choose which buses to update</span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedAdvanceVehicleIds(sortedVehicles.map((v) => v.id))}
+                            className="text-[#006493] hover:underline"
+                          >
+                            Select All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedAdvanceVehicleIds([])}
+                            className="text-[#707975] hover:underline"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {sortedVehicles.map((bus) => {
+                          const checked = activeSelectedIds.includes(bus.id)
+                          const limit = getEffectiveAdvanceBookingDays(bus)
+                          return (
+                            <label
+                              key={bus.id}
+                              className={`cursor-pointer select-none inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                                checked
+                                  ? 'bg-[#e6f5ff] border-[#00affe] text-[#00342b]'
+                                  : 'bg-white border-[#bfc9c4]/60 text-[#3f4945] hover:bg-gray-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleAdvanceVehicleSelection(bus.id)}
+                                className="w-3.5 h-3.5 accent-[#00342b] rounded"
+                              />
+                              <span>{bus.name}</span>
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                                  limit === null
+                                    ? 'bg-gray-100 text-gray-600'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {formatAdvanceBookingLimitLabel(limit)}
+                              </span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Step 2: Limit Picker */}
+                <div className="space-y-2.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                    2. Maximum Days in Advance
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { label: 'Same Day (0)', value: 0 },
+                      { label: '1 Day', value: 1 },
+                      { label: '2 Days', value: 2 },
+                      { label: '3 Days', value: 3 },
+                      { label: '7 Days', value: 7 },
+                      { label: '14 Days', value: 14 },
+                    ].map((preset) => {
+                      const isActive =
+                        advanceLimitMode === 'limited' &&
+                        Number(advanceDaysInput) === preset.value &&
+                        advanceDaysInput.trim() !== ''
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => {
+                            setAdvanceLimitMode('limited')
+                            setAdvanceDaysInput(String(preset.value))
+                          }}
+                          className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition ${
+                            isActive
+                              ? 'bg-[#00affe] text-[#003f5f] border-[#00affe] shadow-xs'
+                              : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-[#f8fafb]'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setAdvanceLimitMode('unlimited')}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition ${
+                        advanceLimitMode === 'unlimited'
+                          ? 'bg-[#00affe] text-[#003f5f] border-[#00affe] shadow-xs'
+                          : 'bg-white text-[#3f4945] border-[#bfc9c4]/60 hover:bg-[#f8fafb]'
+                      }`}
+                    >
+                      No Limit
+                    </button>
+                  </div>
+
+                  {advanceLimitMode === 'limited' && (
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <label htmlFor="advance-days-custom" className="text-xs font-semibold text-[#3f4945]">
+                        Custom days:
+                      </label>
+                      <input
+                        id="advance-days-custom"
+                        type="number"
+                        min={MIN_ADVANCE_BOOKING_DAYS}
+                        max={MAX_ADVANCE_BOOKING_DAYS}
+                        step={1}
+                        value={advanceDaysInput}
+                        onChange={(e) => setAdvanceDaysInput(e.target.value)}
+                        className="w-24 px-3 py-2 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm font-bold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                      />
+                      <span className="text-xs text-[#707975]">
+                        (0 = today only, max {MAX_ADVANCE_BOOKING_DAYS} days)
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Preview + Submit */}
+                <div className="pt-3 border-t border-[#bfc9c4]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-[#3f4945] flex items-start gap-2">
+                    <span className="material-symbols-outlined text-[16px] text-[#006493] shrink-0 mt-0.5">
+                      info
+                    </span>
+                    {advanceLimitMode === 'unlimited' ? (
+                      <span>
+                        Customers can book seats for <strong>any available future date</strong>.
+                      </span>
+                    ) : !parsedPreview.valid ? (
+                      <span className="text-red-700 font-semibold">{parsedPreview.error}</span>
+                    ) : previewDays === 0 ? (
+                      <span>
+                        Customers can book seats for <strong>today only</strong> ({previewDateLabel}).
+                      </span>
+                    ) : (
+                      <span>
+                        Customers can book seats from today up to{' '}
+                        <strong>{previewDateLabel}</strong> ({previewDays}{' '}
+                        {previewDays === 1 ? 'day' : 'days'} ahead).
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={
+                      applyingAdvanceLimit ||
+                      (advanceLimitMode === 'limited' && !parsedPreview.valid) ||
+                      (advanceScope === 'selected' && activeSelectedIds.length === 0)
+                    }
+                    onClick={handleApplyAdvanceLimit}
+                    className="shrink-0 bg-[#00342b] hover:bg-[#065043] text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                  >
+                    {applyingAdvanceLimit ? (
+                      <>
+                        <span className="material-symbols-outlined animate-spin text-[16px]">
+                          progress_activity
+                        </span>
+                        Applying...
+                      </>
+                    ) : (
+                      <>
+                        <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                        {advanceScope === 'all'
+                          ? `Apply to All Buses (${sortedVehicles.length})`
+                          : `Apply to Selected (${activeSelectedIds.length})`}
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+        })()}
+
         {sortedVehicles.length === 0 ? (
           <div className="text-center py-12 bg-white rounded-2xl border-2 border-dashed border-[#bfc9c4]/50">
             <span className="material-symbols-outlined text-[48px] text-[#707975] mb-3">directions_bus</span>
@@ -2446,6 +2956,50 @@ export default function FleetClient({
                             'OFF'
                           )}
                         </button>
+                      </div>
+                    )
+                  })()}
+
+                  {/* Per-Bus Advance Seat Booking Limit */}
+                  {(() => {
+                    const effectiveLimit = getEffectiveAdvanceBookingDays(v)
+                    const isUpdatingLimit = updatingAdvanceVehicleId === v.id
+                    const standardValues = [0, 1, 2, 3, 7, 14]
+                    const isCustomValue =
+                      effectiveLimit !== null && !standardValues.includes(effectiveLimit)
+                    return (
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#f8fafb] border border-[#bfc9c4]/40">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold text-[#00342b] flex items-center gap-1">
+                            <span className="material-symbols-outlined text-[14px] text-[#006493]">
+                              event_available
+                            </span>
+                            Advance Window
+                          </div>
+                          <div className="text-[10px] text-[#3f4945]">
+                            {formatAdvanceBookingLimitLabel(effectiveLimit)}
+                          </div>
+                        </div>
+                        <select
+                          aria-label={`Advance seat booking limit for ${v.name}`}
+                          value={effectiveLimit === null ? 'unlimited' : String(effectiveLimit)}
+                          disabled={isUpdatingLimit}
+                          onChange={(e) => handleSingleVehicleAdvanceLimitChange(v.id, e.target.value)}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#bfc9c4] bg-white text-[11px] font-bold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe] disabled:opacity-60"
+                        >
+                          <option value="unlimited">No limit</option>
+                          <option value="0">Same day (0)</option>
+                          <option value="1">Up to 1 day</option>
+                          <option value="2">Up to 2 days</option>
+                          <option value="3">Up to 3 days</option>
+                          <option value="7">Up to 7 days</option>
+                          <option value="14">Up to 14 days</option>
+                          {isCustomValue && (
+                            <option value={String(effectiveLimit)}>
+                              Up to {effectiveLimit} days
+                            </option>
+                          )}
+                        </select>
                       </div>
                     )
                   })()}
@@ -3081,15 +3635,31 @@ export default function FleetClient({
                                 Destination
                               </span>
                             )}
+                            {!isOrigin && !isDest && (
+                              <span className="ml-1.5 text-[10px] font-semibold text-[#707975]">(Optional)</span>
+                            )}
                           </span>
-                          <input
-                            type="time"
-                            required
-                            value={st.time}
-                            onChange={(e) => handleTemplateStationTimeChange(idx, e.target.value)}
-                            aria-label={`Arrival time at ${st.name}`}
-                            className="border border-[#bfc9c4] bg-white rounded-xl px-3 py-2 text-sm font-mono font-bold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all w-36 shrink-0"
-                          />
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <input
+                              type="time"
+                              required={isOrigin || isDest}
+                              value={st.time}
+                              onChange={(e) => handleTemplateStationTimeChange(idx, e.target.value)}
+                              aria-label={`Arrival time at ${st.name}`}
+                              className="border border-[#bfc9c4] bg-white rounded-xl px-3 py-2 text-sm font-mono font-bold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] transition-all w-36 shrink-0"
+                            />
+                            {!isOrigin && !isDest && st.time && (
+                              <button
+                                type="button"
+                                onClick={() => handleTemplateStationTimeChange(idx, '')}
+                                title="Clear time (hide stop in between)"
+                                aria-label={`Clear time for ${st.name}`}
+                                className="p-1.5 rounded-lg text-[#707975] hover:text-red-600 hover:bg-red-50 transition"
+                              >
+                                <span className="material-symbols-outlined text-[16px]">close</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )
                     })}
@@ -3714,26 +4284,53 @@ export default function FleetClient({
                             Destination
                           </span>
                         )}
+                        {!isFirst && !isLast && (
+                          <span className="ml-1.5 text-[10px] font-semibold text-[#707975]">(Optional)</span>
+                        )}
                       </span>
-                      <input
-                        type="time"
-                        required
-                        value={st.time}
-                        onChange={(e) => {
-                          const nextVal = e.target.value
-                          setEditTimesTarget((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  stationTimes: prev.stationTimes.map((item, i) =>
-                                    i === idx ? { ...item, time: nextVal } : item
-                                  ),
-                                }
-                              : prev
-                          )
-                        }}
-                        className="border border-[#bfc9c4] bg-white rounded-xl px-3 py-2 text-sm font-mono font-bold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] w-36 shrink-0"
-                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="time"
+                          required={isFirst || isLast}
+                          value={st.time}
+                          onChange={(e) => {
+                            const nextVal = e.target.value
+                            setEditTimesTarget((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    stationTimes: prev.stationTimes.map((item, i) =>
+                                      i === idx ? { ...item, time: nextVal } : item
+                                    ),
+                                  }
+                                : prev
+                            )
+                          }}
+                          className="border border-[#bfc9c4] bg-white rounded-xl px-3 py-2 text-sm font-mono font-bold text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]/50 focus:border-[#00affe] w-36 shrink-0"
+                        />
+                        {!isFirst && !isLast && st.time && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditTimesTarget((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      stationTimes: prev.stationTimes.map((item, i) =>
+                                        i === idx ? { ...item, time: '' } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            title="Clear time (hide stop in between)"
+                            aria-label={`Clear time for ${st.name}`}
+                            className="p-1.5 rounded-lg text-[#707975] hover:text-red-600 hover:bg-red-50 transition"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">close</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 })}
@@ -3783,7 +4380,11 @@ export default function FleetClient({
               </button>
               <button
                 type="submit"
-                disabled={loading || editTimesTarget.stationTimes.some((st) => !st.time)}
+                disabled={
+                  loading ||
+                  !editTimesTarget.stationTimes[0]?.time ||
+                  !editTimesTarget.stationTimes[editTimesTarget.stationTimes.length - 1]?.time
+                }
                 className="bg-[#00342b] hover:bg-[#065043] text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
               >
                 <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
@@ -3795,6 +4396,198 @@ export default function FleetClient({
           </form>
         </div>
       )}
+
+      {changeBusTarget && (() => {
+        const replacementOptions = sortedVehicles.filter(
+          (v) => v.id !== changeBusTarget.currentVehicleId
+        )
+        const selectedReplacement = replacementOptions.find(
+          (v) => v.id === changeBusTarget.newVehicleId
+        )
+        return (
+          <div
+            className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="change-bus-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !loading) {
+                setChangeBusTarget(null)
+                setChangeBusError(null)
+              }
+            }}
+          >
+            <form
+              onSubmit={handleSaveChangeBus}
+              className="bg-white rounded-3xl max-w-lg w-full p-6 md:p-8 shadow-2xl border border-white/60 space-y-5 my-8 animate-scaleUp"
+            >
+              <div className="flex items-start justify-between border-b border-[#bfc9c4]/20 pb-4">
+                <div>
+                  <span className="text-xs font-bold uppercase tracking-wider text-[#00342b] bg-[#e2f1ec] border border-[#004d40]/20 px-3 py-1 rounded-full inline-flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[14px]">swap_horiz</span>
+                    Change Bus for Schedule
+                  </span>
+                  <h3 id="change-bus-title" className="text-xl font-bold text-[#00342b] mt-2">
+                    {changeBusTarget.routeLabel}
+                  </h3>
+                  <p className="text-xs font-semibold text-[#3f4945] mt-0.5">
+                    {changeBusTarget.departureLabel} • {changeBusTarget.bookedSeats} booked{' '}
+                    {changeBusTarget.bookedSeats === 1 ? 'seat' : 'seats'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChangeBusTarget(null)
+                    setChangeBusError(null)
+                  }}
+                  disabled={loading}
+                  aria-label="Close change bus dialog"
+                  className="p-1.5 rounded-full hover:bg-gray-100 text-[#707975] hover:text-[#191c1d] transition disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined">close</span>
+                </button>
+              </div>
+
+              {changeBusError && (
+                <div
+                  role="alert"
+                  className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-800 flex items-start gap-2"
+                >
+                  <span className="material-symbols-outlined text-[16px] shrink-0">error</span>
+                  <span>{changeBusError}</span>
+                </div>
+              )}
+
+              {/* Current Bus */}
+              <div className="p-3.5 rounded-xl bg-[#f8fafb] border border-[#bfc9c4]/40 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#707975]">
+                    Current Bus
+                  </div>
+                  <div className="text-sm font-bold text-[#00342b]">
+                    {changeBusTarget.currentVehicleName}
+                  </div>
+                  <div className="text-xs font-mono text-[#3f4945]">
+                    {changeBusTarget.currentVehicleReg || 'No reg number'}
+                  </div>
+                </div>
+                <span className="material-symbols-outlined text-[#006493] text-[24px]">
+                  directions_bus
+                </span>
+              </div>
+
+              {/* Select Replacement Bus */}
+              <div className="space-y-1.5">
+                <label htmlFor="change-bus-select" className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                  New Replacement Bus *
+                </label>
+                {replacementOptions.length === 0 ? (
+                  <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3 font-semibold">
+                    You have no other buses in your fleet to switch to. Add another bus first.
+                  </p>
+                ) : (
+                  <select
+                    id="change-bus-select"
+                    required
+                    value={changeBusTarget.newVehicleId}
+                    onChange={(e) =>
+                      setChangeBusTarget((prev) =>
+                        prev ? { ...prev, newVehicleId: e.target.value } : null
+                      )
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm font-semibold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                  >
+                    <option value="">-- Select a bus --</option>
+                    {replacementOptions.map((v) => {
+                      const tooSmall = (v.capacity_seats || 0) < changeBusTarget.bookedSeats
+                      return (
+                        <option key={v.id} value={v.id} disabled={tooSmall}>
+                          {v.name} ({v.registration_number || 'No reg no.'}) — {v.capacity_seats} seats
+                          {v.is_active === false ? ' • Inactive' : ''}
+                          {tooSmall ? ` • Too small (${changeBusTarget.bookedSeats} booked)` : ''}
+                        </option>
+                      )
+                    })}
+                  </select>
+                )}
+              </div>
+
+              {/* Preview of New Bus Details sent to passengers */}
+              {selectedReplacement && (
+                <div className="p-3.5 rounded-xl bg-[#e6f5ff] border border-[#00affe]/40 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#006493]">
+                    New Bus Details Sent to Passengers
+                  </div>
+                  <div className="text-sm font-extrabold text-[#00342b]">
+                    {selectedReplacement.name}
+                  </div>
+                  <div className="text-xs font-mono font-bold text-[#006493]">
+                    Bus No: {selectedReplacement.registration_number || 'Not listed'} •{' '}
+                    {selectedReplacement.capacity_seats} seats
+                  </div>
+                </div>
+              )}
+
+              {/* Optional Reason */}
+              <div className="space-y-1.5">
+                <label htmlFor="change-bus-reason" className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                  Reason for Change <span className="font-normal normal-case text-[#707975]">(Optional)</span>
+                </label>
+                <input
+                  id="change-bus-reason"
+                  type="text"
+                  maxLength={200}
+                  value={changeBusTarget.reason}
+                  onChange={(e) =>
+                    setChangeBusTarget((prev) =>
+                      prev ? { ...prev, reason: e.target.value } : null
+                    )
+                  }
+                  placeholder="e.g., Scheduled maintenance, mechanical issue, bus upgrade"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm font-medium text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                />
+              </div>
+
+              {/* Passenger Notification Notice */}
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                <span className="material-symbols-outlined text-[16px] text-amber-700 shrink-0 mt-0.5">
+                  notifications_active
+                </span>
+                <span>
+                  Every passenger with an active ticket (<strong>pending</strong> or{' '}
+                  <strong>approved</strong>) for this schedule will be notified automatically with the{' '}
+                  <strong>new bus name and number</strong>.
+                </span>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#bfc9c4]/20">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChangeBusTarget(null)
+                    setChangeBusError(null)
+                  }}
+                  disabled={loading}
+                  className="px-4 py-2.5 rounded-xl border border-[#bfc9c4]/60 text-[#3f4945] text-sm font-bold hover:bg-gray-50 transition disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading || !changeBusTarget.newVehicleId || replacementOptions.length === 0}
+                  className="bg-[#00342b] hover:bg-[#065043] text-white px-5 py-2.5 rounded-xl text-sm font-bold shadow-md transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+                >
+                  <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                    {loading ? 'progress_activity' : 'swap_horiz'}
+                  </span>
+                  {loading ? 'Updating...' : 'Change Bus & Notify Passengers'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )
+      })()}
 
       {driverToDelete && (
         <div

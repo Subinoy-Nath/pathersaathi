@@ -10,6 +10,7 @@ import { checkUniqueEmailAndPhone } from '@/lib/uniqueAccountCheck'
 import { validateCustomSeatLayout } from '@/lib/busSeatLayout'
 import { sanitizePlainText } from '@/lib/inputValidation'
 import { getVehicleImages, MAX_VEHICLE_IMAGES, parseImageUrlsJson } from '@/lib/vehicleImages'
+import { parseAdvanceBookingDaysInput } from '@/lib/advanceBooking'
 import type { Json } from '@/types/database.types'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -355,8 +356,26 @@ export async function upsertRoute(formData: FormData) {
       return { success: false, error: getSafeErrorMessage(updateError, 'Failed to update route. Please try again.', 'upsertRoute:update') }
     }
 
+    const { data: syncData } = await supabase.rpc('operator_sync_route_station_times', {
+      p_route_id: routeId,
+    })
+    const syncRes = syncData as { updated_templates?: number; updated_schedules?: number } | null
+    const updatedTemplates = syncRes?.updated_templates ?? 0
+    const updatedSchedules = syncRes?.updated_schedules ?? 0
+
+    updateTag('schedules')
     revalidatePath('/operator/fleet')
-    return { success: true, routeId }
+    revalidatePath('/operator')
+    revalidatePath('/bookings')
+    revalidatePath('/')
+    return {
+      success: true,
+      routeId,
+      message:
+        updatedTemplates > 0 || updatedSchedules > 0
+          ? `Route updated and synced to ${updatedTemplates} template${updatedTemplates === 1 ? '' : 's'} and ${updatedSchedules} scheduled run${updatedSchedules === 1 ? '' : 's'}.`
+          : 'Route updated successfully.',
+    }
   } else {
     const { data: inserted, error: insertError } = await supabase
       .from('routes')
@@ -438,8 +457,25 @@ export async function upsertRouteStops(
     }
   }
 
+  const { data: syncData } = await supabase.rpc('operator_sync_route_station_times', {
+    p_route_id: routeId,
+  })
+  const syncRes = syncData as { updated_templates?: number; updated_schedules?: number } | null
+  const updatedTemplates = syncRes?.updated_templates ?? 0
+  const updatedSchedules = syncRes?.updated_schedules ?? 0
+
+  updateTag('schedules')
   revalidatePath('/operator/fleet')
-  return { success: true }
+  revalidatePath('/operator')
+  revalidatePath('/bookings')
+  revalidatePath('/')
+  return {
+    success: true,
+    message:
+      updatedTemplates > 0 || updatedSchedules > 0
+        ? `Stops saved and synced to ${updatedTemplates} template${updatedTemplates === 1 ? '' : 's'} and ${updatedSchedules} scheduled run${updatedSchedules === 1 ? '' : 's'}.`
+        : 'Route stops saved successfully.',
+  }
 }
 
 /**
@@ -796,11 +832,21 @@ export async function upsertSchedule(
       return { success: false, error: 'At least origin and destination times are required.' }
     }
 
-    for (const st of station_times) {
-      if (!st.time || !/^\d{1,2}:\d{2}$/.test(st.time)) {
+    for (let i = 0; i < station_times.length; i++) {
+      const st = station_times[i]
+      const isEndpoint = i === 0 || i === station_times.length - 1
+      const rawTime = String(st?.time || '').trim()
+      if (!rawTime) {
+        if (isEndpoint) {
+          return { success: false, error: `Please provide a valid time (HH:MM) for "${st.name}".` }
+        }
+        st.time = ''
+        continue
+      }
+      if (!/^\d{1,2}:\d{2}$/.test(rawTime)) {
         return { success: false, error: `Please provide a valid time (HH:MM) for "${st.name}".` }
       }
-      const [h, m] = st.time.split(':').map(Number)
+      const [h, m] = rawTime.split(':').map(Number)
       if (h < 0 || h > 23 || m < 0 || m > 59) {
         return { success: false, error: `Station time for "${st.name}" must be between 00:00 and 23:59.` }
       }
@@ -1287,14 +1333,25 @@ export async function createRecurringScheduleTemplate(
     try {
       const parsed = JSON.parse(station_times_str)
       if (Array.isArray(parsed)) {
-        for (const st of parsed) {
-          if (!st.time || !/^\d{1,2}:\d{2}$/.test(st.time)) {
+        for (let i = 0; i < parsed.length; i++) {
+          const st = parsed[i]
+          const isEndpoint = i === 0 || i === parsed.length - 1
+          const rawTime = String(st?.time || '').trim()
+          if (!rawTime) {
+            if (isEndpoint) {
+              return { success: false, error: `Please enter a valid time for "${st.name}".` }
+            }
+            st.time = ''
+            continue
+          }
+          if (!/^\d{1,2}:\d{2}$/.test(rawTime)) {
             return { success: false, error: `Invalid station time format for "${st.name}".` }
           }
-          const [h, m] = st.time.split(':').map(Number)
+          const [h, m] = rawTime.split(':').map(Number)
           if (h < 0 || h > 23 || m < 0 || m > 59) {
             return { success: false, error: `Station time for "${st.name}" must be between 00:00 and 23:59.` }
           }
+          st.time = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
         }
         station_times = parsed
       }
@@ -1381,7 +1438,19 @@ export async function updateScheduleTimes(payload: {
   for (let i = 0; i < payload.stationTimes.length; i++) {
     const st = payload.stationTimes[i]
     const cleanName = sanitizePlainText(st?.name, 100) || `Stop ${i + 1}`
+    const isEndpoint = i === 0 || i === payload.stationTimes.length - 1
     const rawTime = String(st?.time || '').trim()
+    if (!rawTime) {
+      if (isEndpoint) {
+        return { success: false, error: `Please enter a valid time (HH:MM) for "${cleanName}".` }
+      }
+      normalizedTimes.push({
+        name: cleanName,
+        stop_order: typeof st.stop_order === 'number' ? st.stop_order : i,
+        time: '',
+      })
+      continue
+    }
     if (!/^\d{1,2}:\d{2}$/.test(rawTime)) {
       return { success: false, error: `Please enter a valid time (HH:MM) for "${cleanName}".` }
     }
@@ -1444,6 +1513,82 @@ export async function updateScheduleTimes(payload: {
     updatedRuns: result.updated_runs ?? 0,
     updatedTemplate: Boolean(result.updated_template),
     message: result.message || 'Schedule times updated successfully.',
+  }
+}
+
+/**
+ * Replaces the assigned bus on a selected schedule (scheduled, boarding, or paused)
+ * with another bus owned by the calling operator, preserving booked seats and notifying
+ * all booked passengers (pending/approved) with the new bus name and registration number.
+ */
+export async function changeScheduleBus(payload: {
+  scheduleId: string
+  newVehicleId: string
+  reason?: string
+}) {
+  const scheduleId = payload.scheduleId?.trim() || ''
+  const newVehicleId = payload.newVehicleId?.trim() || ''
+  const cleanReason = payload.reason ? sanitizePlainText(payload.reason, 200) : undefined
+
+  if (!scheduleId || !UUID_REGEX.test(scheduleId)) {
+    return { success: false, error: 'Invalid schedule ID.' }
+  }
+  if (!newVehicleId || !UUID_REGEX.test(newVehicleId)) {
+    return { success: false, error: 'Please select a valid replacement bus.' }
+  }
+
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'You must be logged in.' }
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('operator_change_schedule_bus', {
+    p_schedule_id: scheduleId,
+    p_new_vehicle_id: newVehicleId,
+    p_reason: cleanReason || undefined,
+  })
+
+  if (rpcError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        rpcError,
+        'Failed to change bus for this schedule. Please try again.',
+        'changeScheduleBus:rpc'
+      ),
+    }
+  }
+
+  const result = rpcData as {
+    success?: boolean
+    error?: string
+    message?: string
+    notified_count?: number
+    new_vehicle_id?: string
+    new_vehicle_name?: string
+    new_vehicle_registration?: string | null
+  } | null
+
+  if (!result?.success) {
+    return {
+      success: false,
+      error: result?.error || 'Failed to change bus for this schedule. Please try again.',
+    }
+  }
+
+  updateTag('schedules')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/bookings')
+  revalidatePath('/')
+  return {
+    success: true,
+    notifiedCount: result.notified_count ?? 0,
+    newVehicleId: result.new_vehicle_id,
+    newVehicleName: result.new_vehicle_name,
+    newVehicleRegistration: result.new_vehicle_registration ?? null,
+    message: result.message || 'Bus updated and booked passengers notified.',
   }
 }
 
@@ -2563,4 +2708,143 @@ export async function toggleVehicleSeatBooking(vehicleId: string, enabled: boole
   revalidatePath('/operator')
   revalidatePath('/')
   return { success: true, seat_booking_enabled: Boolean(enabled) }
+}
+
+/**
+ * Sets the advance seat booking window (in IST calendar days) for either
+ * all active buses owned by the calling operator or a specific subset of their buses.
+ * Pass `advanceBookingDays: null` for no limit, `0` for same-day only, or `1..365` days ahead.
+ */
+export async function updateVehiclesAdvanceBookingLimit(params: {
+  scope: 'all' | 'selected'
+  vehicleIds?: string[]
+  advanceBookingDays: number | null
+}) {
+  const supabase = await createClient()
+  const { user, error: authErr } = await requireOperator(supabase)
+  if (!user || authErr) {
+    return { success: false, error: authErr || 'Unauthorized' }
+  }
+
+  const parsedLimit = parseAdvanceBookingDaysInput(params?.advanceBookingDays)
+  if (!parsedLimit.valid) {
+    return { success: false, error: parsedLimit.error }
+  }
+  const limitDays = parsedLimit.days
+
+  if (params?.scope !== 'all' && params?.scope !== 'selected') {
+    return { success: false, error: 'Invalid scope selected.' }
+  }
+
+  const nowIso = new Date().toISOString()
+
+  if (params.scope === 'all') {
+    const { data: updatedRows, error: updateErr } = await supabase
+      .from('vehicles')
+      .update({
+        advance_booking_days: limitDays,
+        updated_at: nowIso,
+      })
+      .eq('owner_id', user.id)
+      .is('deleted_at', null)
+      .select('id')
+
+    if (updateErr) {
+      return {
+        success: false,
+        error: getSafeErrorMessage(
+          updateErr,
+          'Could not update advance booking limit. Please try again.',
+          'updateVehiclesAdvanceBookingLimit:all'
+        ),
+      }
+    }
+
+    const updatedIds = (updatedRows || []).map((r) => r.id)
+    if (updatedIds.length === 0) {
+      return { success: false, error: 'No buses found in your fleet to update.' }
+    }
+
+    updateTag('vehicles')
+    updateTag('schedules')
+    revalidatePath('/operator/fleet')
+    revalidatePath('/operator')
+    revalidatePath('/')
+    return {
+      success: true,
+      advance_booking_days: limitDays,
+      updated_vehicle_ids: updatedIds,
+      updated_count: updatedIds.length,
+    }
+  }
+
+  // scope === 'selected'
+  const rawIds = Array.isArray(params.vehicleIds) ? params.vehicleIds : []
+  const uniqueIds = Array.from(new Set(rawIds.map((id) => (typeof id === 'string' ? id.trim() : ''))))
+
+  if (uniqueIds.length === 0) {
+    return { success: false, error: 'Please select at least one bus.' }
+  }
+  if (!uniqueIds.every((id) => UUID_REGEX.test(id))) {
+    return { success: false, error: 'One or more selected bus IDs are invalid.' }
+  }
+
+  // Strictly verify every selected bus belongs to the calling operator (zero partial updates)
+  const { data: ownedRows, error: fetchErr } = await supabase
+    .from('vehicles')
+    .select('id, owner_id')
+    .in('id', uniqueIds)
+    .eq('owner_id', user.id)
+    .is('deleted_at', null)
+
+  if (fetchErr) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        fetchErr,
+        'Could not verify selected buses. Please try again.',
+        'updateVehiclesAdvanceBookingLimit:verify'
+      ),
+    }
+  }
+
+  if (!ownedRows || ownedRows.length !== uniqueIds.length) {
+    return { success: false, error: 'You can only update your own vehicles.' }
+  }
+
+  const { data: updatedRows, error: updateErr } = await supabase
+    .from('vehicles')
+    .update({
+      advance_booking_days: limitDays,
+      updated_at: nowIso,
+    })
+    .in('id', uniqueIds)
+    .eq('owner_id', user.id)
+    .is('deleted_at', null)
+    .select('id')
+
+  if (updateErr) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(
+        updateErr,
+        'Could not update advance booking limit. Please try again.',
+        'updateVehiclesAdvanceBookingLimit:selected'
+      ),
+    }
+  }
+
+  const updatedIds = (updatedRows || []).map((r) => r.id)
+
+  updateTag('vehicles')
+  updateTag('schedules')
+  revalidatePath('/operator/fleet')
+  revalidatePath('/operator')
+  revalidatePath('/')
+  return {
+    success: true,
+    advance_booking_days: limitDays,
+    updated_vehicle_ids: updatedIds,
+    updated_count: updatedIds.length,
+  }
 }

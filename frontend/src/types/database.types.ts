@@ -937,6 +937,7 @@ export type Database = {
       }
       vehicles: {
         Row: {
+          advance_booking_days: number | null
           assigned_driver_id: string | null
           capacity_seats: number
           created_at: string
@@ -960,6 +961,7 @@ export type Database = {
           vehicle_type: string
         }
         Insert: {
+          advance_booking_days?: number | null
           assigned_driver_id?: string | null
           capacity_seats: number
           created_at?: string
@@ -983,6 +985,7 @@ export type Database = {
           vehicle_type?: string
         }
         Update: {
+          advance_booking_days?: number | null
           assigned_driver_id?: string | null
           capacity_seats?: number
           created_at?: string
@@ -1116,6 +1119,18 @@ export type Database = {
       }
       operator_remove_driver: {
         Args: { p_driver_id: string }
+        Returns: Json
+      }
+      operator_change_schedule_bus: {
+        Args: {
+          p_new_vehicle_id: string
+          p_reason?: string
+          p_schedule_id: string
+        }
+        Returns: Json
+      }
+      operator_sync_route_station_times: {
+        Args: { p_route_id: string }
         Returns: Json
       }
       operator_update_schedule_times: {

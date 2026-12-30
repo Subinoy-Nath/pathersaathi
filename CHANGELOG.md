@@ -5,6 +5,73 @@
 
 ---
 
+# December 30, 2026 — Advance Seat Booking Limits, Schedule Bus Swap, Whole-Bus Operator Alerts, Untimed Stop Handling & Automatic Route Sync
+
+**Date**: December 30, 2026 (2026-12-30)  
+**Author**: Subinoy Nath  
+**Milestone**: Operator-Scoped Advance Seat Booking Window, Schedule Bus Replacement with Passenger Alerts, Whole-Bus Charter Notifications, Optional/Hidden Untimed Stops with Timed-Only Booking, Route-to-Schedule Synchronization & Test Script Split  
+**Files Modified**:
+- `supabase/migrations/20261230000001_vehicle_advance_booking_days.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261230000002_operator_change_schedule_bus.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261230000003_notify_operator_on_whole_bus_booking.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261230000004_allow_optional_intermediate_stop_times.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261230000005_sync_route_updates_to_schedules.sql` (new, applied to remote Supabase)
+- `frontend/src/lib/advanceBooking.ts` (new)
+- `frontend/src/lib/routeStops.ts` (new)
+- `frontend/src/tests/advanceBooking.test.ts` (new)
+- `frontend/src/tests/routeStops.test.ts` (new)
+- `frontend/src/app/actions.ts`
+- `frontend/src/app/HomeClient.tsx`
+- `frontend/src/app/bookings/track/[scheduleId]/page.tsx`
+- `frontend/src/app/operator/fleet/actions.ts`
+- `frontend/src/app/operator/fleet/FleetClient.tsx`
+- `frontend/src/components/booking/SeatSelectionModal.tsx`
+- `frontend/src/types/database.types.ts`
+- `frontend/package.json`
+
+## Overview
+Added operator-controlled advance seat booking limits (per selected buses or all operator buses), enabled operators to swap the bus on a selected schedule while privately notifying all booked passengers with the new bus name and registration number, added real-time operator notifications for whole-bus charter bookings, hid untimed intermediate stops on Track Bus views until clicked (without times) while keeping them searchable and restricting seat booking to main timed stations, and ensured route/stop updates automatically sync across all templates and scheduled runs using that route.
+
+## 1. Operator-Scoped Advance Seat Booking Limit
+- **Database Migration** (`20261230000001_vehicle_advance_booking_days.sql`):
+  - Added nullable `advance_booking_days INTEGER` column on `public.vehicles` with range check (`NULL` = no limit, `0` = same day only, `1..365` = max days ahead in IST).
+  - Updated `public.book_specific_seats(...)` to enforce `advance_booking_days` against the schedule's actual `Asia/Kolkata` departure date while preserving cabin seat (`C1..C10`) validation, `seat_booking_enabled`, and the 10-minute cutoff.
+- **Helpers, Actions & Live UI** (`lib/advanceBooking.ts`, `tests/advanceBooking.test.ts`, `operator/fleet/actions.ts`, `FleetClient.tsx`, `app/actions.ts`, `HomeClient.tsx`):
+  - Added `updateVehiclesAdvanceBookingLimit({ scope: 'all' | 'selected', vehicleIds?, advanceBookingDays })` strictly verifying operator role, non-suspended status, and vehicle ownership (no partial updates).
+  - Added the **Advance Seat Booking Limit** panel in the Fleet Vehicles tab (scope toggle `All My Buses` / `Selected Buses`, presets `Same Day (0)` through `14 Days`, `2 Days`, `No Limit`, custom input `0–365`, and live IST furthest-date preview) plus per-bus inline dropdowns and Realtime updates.
+  - Enforced the window in `searchSchedules`, `createTicketBooking` (both specific-seat and legacy fallback), and live-updating `HomeClient.tsx` search result cards (`Max Xd Ahead` / `Same Day Only`).
+
+## 2. Change Bus for a Selected Schedule & Notify Booked Passengers
+- **Database Migration** (`20261230000002_operator_change_schedule_bus.sql`):
+  - Added atomic `public.operator_change_schedule_bus(p_schedule_id, p_new_vehicle_id, p_reason)` verifying active operator ownership of both buses, blocking `in_transit`/`completed`/`cancelled` runs, checking seat capacity and booked deck seat numbers, and catching duplicate schedule conflicts.
+  - Updates `vehicle_id`, `total_seats`, and `available_seats` on the selected schedule only and inserts private `server_notifications` rows (`recipient_user_id`, `severity = 'warning'`, `link_url = '/bookings'`) for every passenger with an active `pending`/`approved` booking, including the new bus name, registration number, booking reference, and optional reason.
+- **Server Action & UI** (`operator/fleet/actions.ts`, `FleetClient.tsx`, `database.types.ts`):
+  - Added `changeScheduleBus` and a **Bus** (`swap_horiz`) button + **Change Bus for Schedule** modal in Daily Departure Runs showing current bus, booked seats, replacement dropdown with capacity guards, live preview of passenger-facing bus details, and notified passenger count.
+
+## 3. Real-Time Operator Notifications for Whole-Bus Bookings
+- **Database Migration** (`20261230000003_notify_operator_on_whole_bus_booking.sql`):
+  - Updated `public.book_whole_vehicle_atomic(...)` to group booked vehicles by `owner_id` and insert one private `server_notifications` entry per owning operator (`target_role = 'operator'`, `recipient_user_id = owner_id`, `link_url = '/operator'`, `severity = 'info'`) with booking reference, customer name, bus name(s) and registration number(s), travel date, occasion, and contact phone.
+
+## 4. Untimed Intermediate Stops & Timed-Only Seat Booking
+- **Database Migration** (`20261230000004_allow_optional_intermediate_stop_times.sql`):
+  - Updated `public.operator_update_schedule_times(...)` so origin and destination times remain required while intermediate stops may be left blank (`""`).
+- **Operator Forms** (`operator/fleet/actions.ts`, `FleetClient.tsx`):
+  - Made intermediate stop times optional across Single Schedule, Recurring Template, and Edit Times forms with `(Optional)` labels and quick clear (`×`) buttons.
+- **Track Bus & Search/Booking** (`lib/routeStops.ts`, `tests/routeStops.test.ts`, `bookings/track/[scheduleId]/page.tsx`, `HomeClient.tsx`, `app/actions.ts`, `SeatSelectionModal.tsx`):
+  - Added `groupStopsIntoTimedSegments` and `evaluateRouteBookingEligibility`.
+  - Collapsed consecutive untimed intermediate stops on both `/bookings/track/[scheduleId]` (`N stop(s) in between`) and homepage Track Bus Live cards (`+N stop(s)`); clicking expands them in place **without times**.
+  - Kept buses visible in `searchSchedules` when searched by an untimed stop while displaying a clear notice and disabling booking (`Main Stations Only`), enforced server-side in `createTicketBooking` via `pickupId`/`destinationId` passed from `SeatSelectionModal`.
+
+## 5. Automatic Route-to-Schedule Synchronization & Test Script Update
+- **Database Migration** (`20261230000005_sync_route_updates_to_schedules.sql`):
+  - Added `rebuild_station_times_for_route`, `sync_route_station_times_internal`, `operator_sync_route_station_times`, and trigger `trg_routes_sync_station_times` (`AFTER UPDATE OF origin_id, destination_id ON public.routes`) to rebuild `station_times` on all non-deleted templates and non-finalized schedules while preserving existing stop times by station name, adding new intermediate stops with `""`, and removing deleted stops.
+  - Intentionally avoided an `AFTER DELETE` trigger on `route_stops` to preserve intermediate stop times during delete-then-insert stop replacements, syncing instead via RPC from `upsertRoute` and `upsertRouteStops` (`operator/fleet/actions.ts`).
+  - Backfilled all existing active routes immediately during migration.
+- **Tests** (`frontend/package.json`):
+  - Split the live-Supabase integration test (`src/tests/driverAssignmentFlow.test.ts`) into `npm run test:integration` so `npm test` runs all 53 unit tests cleanly offline.
+
+---
+
 # December 25, 2026 — Per-Date Schedule View, Exclusive Bus Ownership, Server Ban/Delete Authority & Live Navbar Notifications
 
 **Date**: December 25, 2026 (2026-12-25)  

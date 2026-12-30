@@ -34,6 +34,8 @@ interface SeatSelectionModalProps {
   schedule: SeatModalSchedule
   travelDate: string
   requestedSeatsHint: number
+  pickupId?: string
+  destinationId?: string
   onClose: () => void
   onBooked: (result: SeatBookingResult) => void
 }
@@ -45,6 +47,8 @@ export default function SeatSelectionModal({
   schedule,
   travelDate,
   requestedSeatsHint,
+  pickupId,
+  destinationId,
   onClose,
   onBooked,
 }: SeatSelectionModalProps) {
@@ -179,6 +183,8 @@ export default function SeatSelectionModal({
       formData.set('travelDate', travelDate)
       formData.set('seats', String(selectedSeats.length))
       formData.set('seatNumbers', JSON.stringify(selectedSeats))
+      if (pickupId) formData.set('pickupId', pickupId)
+      if (destinationId) formData.set('destinationId', destinationId)
 
       const res = await createTicketBooking(formData)
 

@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { createClient } from '@/utils/supabase/client'
 import { useLiveBusTracking } from '@/hooks/useLiveBusTracking'
 import LiveBusMap from '@/components/map/LiveBusMap'
+import { groupStopsIntoTimedSegments, resolveStationTime } from '@/lib/routeStops'
 import {
   ArrowLeft,
   Bus,
@@ -66,8 +67,8 @@ export default function PassengerTrackBusPage({
   const [meta, setMeta] = useState<MetaData | null>(null)
   const [loadingMeta, setLoadingMeta] = useState(!isInvalidUuid)
   const [metaNotFound, setMetaNotFound] = useState(isInvalidUuid)
-  // Controls whether intermediate stops are expanded
-  const [stopsOpen, setStopsOpen] = useState(false)
+  // Tracks which hidden untimed stop groups are expanded by the user
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     if (isInvalidUuid) return
@@ -287,12 +288,8 @@ export default function PassengerTrackBusPage({
             )}
           </div>
 
-          {/* Route timeline: Origin → Stops → Destination */}
+          {/* Route timeline: Main timed stops visible; untimed intermediate stops hidden until clicked */}
           {(() => {
-            const stationLookup = new Map(
-              (meta?.stationTimes ?? []).map(s => [s.name.toLowerCase().trim(), s.time])
-            )
-
             const formatISO = (iso: string) =>
               new Date(iso).toLocaleTimeString('en-IN', {
                 hour: '2-digit',
@@ -301,79 +298,76 @@ export default function PassengerTrackBusPage({
                 timeZone: 'Asia/Kolkata'
               })
 
-            const resolveTime = (name: string): string | null => {
-              const key = name.toLowerCase().trim()
-              if (stationLookup.has(key)) return stationLookup.get(key)!
-              for (const [k, v] of stationLookup) {
-                if (key.includes(k) || k.includes(key)) return v
-              }
-              return null
-            }
-
             type Stop = { name: string; time: string | null; isOrigin?: boolean; isDestination?: boolean }
 
             const stops: Stop[] = [
               {
                 name: originName,
-                time: meta?.departureTime ? formatISO(meta.departureTime) : resolveTime(originName),
+                time: meta?.departureTime ? formatISO(meta.departureTime) : resolveStationTime(meta?.stationTimes, originName),
                 isOrigin: true
               },
               ...(meta?.routeStops ?? []).map(s => ({
                 name: s.name,
-                time: resolveTime(s.name)
+                time: resolveStationTime(meta?.stationTimes, s.name)
               })),
               {
                 name: destName,
-                time: meta?.arrivalTime ? formatISO(meta.arrivalTime) : resolveTime(destName),
+                time: meta?.arrivalTime ? formatISO(meta.arrivalTime) : resolveStationTime(meta?.stationTimes, destName),
                 isDestination: true
               }
             ]
 
-            // Separate origin/destination from intermediate stops
-            const origin = stops[0]
-            const destination = stops[stops.length - 1]
-            const intermediates = stops.slice(1, -1)
+            const segments = groupStopsIntoTimedSegments(stops)
 
-            const renderStopRow = (stop: Stop, isFirst: boolean, isLast: boolean, showConnector: boolean) => {
-              const dotCls = isFirst
+            const renderStopRow = (
+              stop: Stop,
+              opts: { isFirst?: boolean; isLast?: boolean; showConnector: boolean; showTime: boolean; isUntimed?: boolean }
+            ) => {
+              const dotCls = opts.isFirst
                 ? 'bg-[#004D40] border-[#004D40]'
-                : isLast
+                : opts.isLast
                 ? 'bg-[#d32f2f] border-[#d32f2f]'
+                : opts.isUntimed
+                ? 'bg-gray-100 border-gray-400'
                 : 'bg-white border-[#00affe]'
-              const nameCls = isFirst
+              const nameCls = opts.isFirst
                 ? 'text-[#004D40] font-extrabold text-base'
-                : isLast
+                : opts.isLast
                 ? 'text-[#d32f2f] font-extrabold text-base'
+                : opts.isUntimed
+                ? 'text-[#3f4945] font-medium text-sm'
                 : 'text-[#00342b] font-semibold text-sm'
-              const timeCls = isFirst || isLast
+              const timeCls = opts.isFirst || opts.isLast
                 ? 'text-gray-900 font-extrabold text-sm'
-                : 'text-gray-500 font-semibold text-xs'
+                : 'text-gray-600 font-semibold text-xs'
 
               return (
                 <div className="flex items-stretch gap-4">
                   <div className="flex flex-col items-center w-4 shrink-0 pt-1">
-                    <div className={`w-3.5 h-3.5 rounded-full border-2 shadow-sm shrink-0 ${dotCls}`} />
-                    {showConnector && (
+                    <div className={`${opts.isUntimed ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} rounded-full border-2 shadow-sm shrink-0 ${dotCls}`} />
+                    {opts.showConnector && (
                       <div className="w-px flex-1 bg-gradient-to-b from-[#004D40]/25 to-[#00affe]/20 my-1" />
                     )}
                   </div>
-                  <div className={`flex items-start justify-between w-full gap-3 ${showConnector ? 'pb-3' : 'pb-0'}`}>
+                  <div className={`flex items-start justify-between w-full gap-3 ${opts.showConnector ? 'pb-3' : 'pb-0'}`}>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className={nameCls}>{stop.name}</span>
-                      {isFirst && (
+                      {opts.isFirst && (
                         <span className="text-[9px] font-bold uppercase tracking-wider bg-[#004D40]/10 text-[#004D40] px-1.5 py-0.5 rounded">
                           Origin
                         </span>
                       )}
-                      {isLast && (
+                      {opts.isLast && (
                         <span className="text-[9px] font-bold uppercase tracking-wider bg-red-50 text-[#d32f2f] px-1.5 py-0.5 rounded">
                           Destination
                         </span>
                       )}
                     </div>
-                    <span className={`font-mono shrink-0 ${timeCls}`}>
-                      {stop.time ?? '—'}
-                    </span>
+                    {opts.showTime && stop.time && (
+                      <span className={`font-mono shrink-0 ${timeCls}`}>
+                        {stop.time}
+                      </span>
+                    )}
                   </div>
                 </div>
               )
@@ -381,47 +375,64 @@ export default function PassengerTrackBusPage({
 
             return (
               <div className="flex flex-col">
-                {/* Always show origin */}
-                {renderStopRow(origin, true, false, true)}
-
-                {/* Intermediate stops — toggle */}
-                {intermediates.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setStopsOpen(o => !o)}
-                      className="flex items-center gap-1.5 self-start ml-8 mb-2 text-[11px] font-bold text-[#00affe] hover:text-[#004D40] transition-colors"
-                    >
-                      {stopsOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                      {stopsOpen
-                        ? 'Hide intermediate stops'
-                        : `${intermediates.length} intermediate stop${intermediates.length > 1 ? 's' : ''}`}
-                    </button>
-
-                    {stopsOpen && (
-                      <div className="flex flex-col ml-0">
-                        {intermediates.map((stop, i) => (
-                          <div key={i}>
-                            {renderStopRow(stop, false, false, true)}
-                          </div>
-                        ))}
+                {segments.map((seg, segIdx) => {
+                  const isLastSeg = segIdx === segments.length - 1
+                  if (seg.kind === 'stop') {
+                    return (
+                      <div key={seg.key}>
+                        {renderStopRow(seg.stop, {
+                          isFirst: Boolean(seg.stop.isOrigin),
+                          isLast: Boolean(seg.stop.isDestination),
+                          showConnector: !isLastSeg,
+                          showTime: true,
+                        })}
                       </div>
-                    )}
+                    )
+                  }
 
-                    {/* Connecting line to destination when collapsed */}
-                    {!stopsOpen && (
-                      <div className="flex items-stretch gap-4 mb-0">
+                  const isExpanded = Boolean(expandedGroups[seg.key])
+                  return (
+                    <div key={seg.key} className="flex flex-col">
+                      <div className="flex items-stretch gap-4">
                         <div className="flex flex-col items-center w-4 shrink-0">
-                          <div className="w-px flex-1 bg-gradient-to-b from-[#00affe]/20 to-[#d32f2f]/25 h-4" />
+                          <div className="w-px flex-1 bg-gradient-to-b from-[#00affe]/25 to-[#00affe]/25" />
                         </div>
-                        <div className="flex-1" />
+                        <div className="pb-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedGroups((prev) => ({
+                                ...prev,
+                                [seg.key]: !prev[seg.key],
+                              }))
+                            }
+                            aria-expanded={isExpanded}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#006493] bg-[#e6f5ff] hover:bg-[#d1ecff] border border-[#00affe]/30 px-2.5 py-1 rounded-full transition-colors cursor-pointer"
+                          >
+                            {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            {isExpanded
+                              ? 'Hide stops in between'
+                              : `${seg.stops.length} stop${seg.stops.length > 1 ? 's' : ''} in between`}
+                          </button>
+                        </div>
                       </div>
-                    )}
-                  </>
-                )}
 
-                {/* Always show destination */}
-                {renderStopRow(destination, false, true, false)}
+                      {isExpanded && (
+                        <div className="flex flex-col">
+                          {seg.stops.map((hiddenStop, hIdx) => (
+                            <div key={`${seg.key}-${hIdx}`}>
+                              {renderStopRow(hiddenStop, {
+                                showConnector: true,
+                                showTime: false,
+                                isUntimed: true,
+                              })}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )
           })()}

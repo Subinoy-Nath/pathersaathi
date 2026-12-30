@@ -13,6 +13,12 @@ import { usePlatformSettings } from "@/hooks/usePlatformSettings";
 import { resolveStaticImage } from "@/lib/staticAssets";
 import { getVehicleImages } from "@/lib/vehicleImages";
 import { sortSchedulesByRealtime } from "@/lib/scheduleSorting";
+import {
+  formatAdvanceBookingButtonLabel,
+  isWithinAdvanceBookingWindow,
+  normalizeAdvanceBookingDays,
+} from "@/lib/advanceBooking";
+import { groupStopsIntoTimedSegments } from "@/lib/routeStops";
 import SeatSelectionModal, { SeatModalSchedule } from "@/components/booking/SeatSelectionModal";
 import SearchableLocationSelect from "@/components/common/SearchableLocationSelect";
 import VehicleGalleryModal from "@/components/common/VehicleGalleryModal";
@@ -262,6 +268,9 @@ export default function HomeClient({
     total_seats: number;
     available_seats: number;
     base_fare: number | null;
+    is_bookable_for_route?: boolean;
+    untimed_booking_stops?: string[];
+    booking_restriction_message?: string | null;
     vehicles: {
       id?: string;
       name: string;
@@ -270,6 +279,7 @@ export default function HomeClient({
       image_urls?: string[] | null;
       is_ac?: boolean;
       seat_booking_enabled?: boolean;
+      advance_booking_days?: number | null;
     } | null;
   };
 
@@ -290,7 +300,13 @@ export default function HomeClient({
 
   const todayDate = initialTodayDate || getTodayIstString();
 
-  const [searchParams, setSearchParams] = useState({ seats: '1', travelDate: todayDate });
+  const [searchParams, setSearchParams] = useState({
+    seats: '1',
+    travelDate: todayDate,
+    pickupId: '',
+    destinationId: '',
+  });
+  const [expandedTrackStops, setExpandedTrackStops] = useState<Record<string, boolean>>({});
   const [pickupId, setPickupId] = useState('');
   const [destinationId, setDestinationId] = useState('');
   const [locationError, setLocationError] = useState<{ pickup?: boolean; destination?: boolean; message?: string } | null>(null);
@@ -412,8 +428,15 @@ export default function HomeClient({
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'vehicles' },
         (payload) => {
-          const updated = payload.new as { id?: string; seat_booking_enabled?: boolean };
-          if (!updated?.id || typeof updated.seat_booking_enabled !== 'boolean') return;
+          const updated = payload.new as {
+            id?: string;
+            seat_booking_enabled?: boolean;
+            advance_booking_days?: number | null;
+          };
+          if (!updated?.id) return;
+          const hasToggle = typeof updated.seat_booking_enabled === 'boolean';
+          const hasAdvance = 'advance_booking_days' in updated;
+          if (!hasToggle && !hasAdvance) return;
           setAvailableSchedules((prev) =>
             prev.map((s) =>
               s.vehicles && s.vehicles.id === updated.id
@@ -421,7 +444,14 @@ export default function HomeClient({
                     ...s,
                     vehicles: {
                       ...s.vehicles,
-                      seat_booking_enabled: updated.seat_booking_enabled,
+                      ...(hasToggle ? { seat_booking_enabled: updated.seat_booking_enabled } : {}),
+                      ...(hasAdvance
+                        ? {
+                            advance_booking_days: normalizeAdvanceBookingDays(
+                              updated.advance_booking_days
+                            ),
+                          }
+                        : {}),
                     },
                   }
                 : s
@@ -570,7 +600,7 @@ export default function HomeClient({
     setSearchLoading(true);
     setTicketResult(null);
 
-    setSearchParams({ seats: seatsStr || '1', travelDate });
+    setSearchParams({ seats: seatsStr || '1', travelDate, pickupId: pickup, destinationId: destination });
 
     try {
       const result = await searchSchedules(pickup, destination, travelDate, seats);
@@ -1042,34 +1072,119 @@ export default function HomeClient({
 
                               <div className="w-full flex flex-wrap items-center gap-1.5 p-2.5 bg-gray-50 border border-gray-100 rounded-xl">
                                 {(() => {
-                                  let allStops = [];
+                                  const arrTimeStr = !isNaN(new Date(schedule.arrival_time).getTime())
+                                    ? new Date(schedule.arrival_time).toLocaleTimeString('en-IN', {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                        hour12: true,
+                                        timeZone: 'Asia/Kolkata',
+                                      })
+                                    : schedule.arrival_time;
+
+                                  let allStops: Array<{
+                                    name: string;
+                                    time: string | null;
+                                    isOrigin?: boolean;
+                                    isDestination?: boolean;
+                                  }> = [];
                                   if (schedule.station_times && schedule.station_times.length > 0) {
-                                    allStops = schedule.station_times;
+                                    allStops = schedule.station_times.map((st, idx, arr) => ({
+                                      name: st.name,
+                                      time: st.time,
+                                      isOrigin: idx === 0,
+                                      isDestination: idx === arr.length - 1,
+                                    }));
                                   } else {
                                     const stops = schedule.routes?.route_stops || [];
                                     allStops = [
-                                      { name: origin, time: depTimeStr },
-                                      ...stops.sort((a,b) => a.stop_order - b.stop_order).map(s => ({ name: s.location?.name || s.custom_name || 'Stop', time: '--:--' })),
-                                      { name: dest, time: !isNaN(new Date(schedule.arrival_time).getTime()) ? new Date(schedule.arrival_time).toLocaleTimeString('en-IN', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                hour12: true,
-                                timeZone: 'Asia/Kolkata'
-                              }) : schedule.arrival_time }
+                                      { name: origin, time: depTimeStr, isOrigin: true },
+                                      ...stops
+                                        .sort((a, b) => a.stop_order - b.stop_order)
+                                        .map((s) => ({
+                                          name: s.location?.name || s.custom_name || 'Stop',
+                                          time: null,
+                                        })),
+                                      { name: dest, time: arrTimeStr, isDestination: true },
                                     ];
                                   }
 
-                                  return allStops.map((st, idx) => (
-                                    <div key={idx} className="flex items-center gap-1.5">
-                                      <div className="flex flex-col items-center min-w-[40px]">
-                                        <span className="text-[11px] font-bold text-[#00342b] leading-tight text-center">{st.name}</span>
-                                        <span className="text-[9px] font-bold text-[#006493]">{st.time}</span>
+                                  const segments = groupStopsIntoTimedSegments(allStops);
+
+                                  return segments.map((seg, segIdx) => {
+                                    const showArrow = segIdx < segments.length - 1;
+                                    if (seg.kind === 'stop') {
+                                      return (
+                                        <div key={seg.key} className="flex items-center gap-1.5">
+                                          <div className="flex flex-col items-center min-w-[40px]">
+                                            <span className="text-[11px] font-bold text-[#00342b] leading-tight text-center">
+                                              {seg.stop.name}
+                                            </span>
+                                            {seg.stop.time && (
+                                              <span className="text-[9px] font-bold text-[#006493]">
+                                                {seg.stop.time}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {showArrow && (
+                                            <span className="material-symbols-outlined text-[14px] text-[#00affe]/50 -mt-2">
+                                              arrow_forward
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    }
+
+                                    const groupKey = `${schedule.id}-${seg.key}`;
+                                    const isExpanded = Boolean(expandedTrackStops[groupKey]);
+                                    return (
+                                      <div key={seg.key} className="flex flex-wrap items-center gap-1.5">
+                                        {isExpanded ? (
+                                          <>
+                                            {seg.stops.map((hiddenStop, hIdx) => (
+                                              <div key={`${seg.key}-${hIdx}`} className="flex items-center gap-1.5">
+                                                <span className="text-[10px] font-semibold text-[#3f4945] bg-white border border-gray-200 px-2 py-0.5 rounded-full">
+                                                  {hiddenStop.name}
+                                                </span>
+                                                <span className="material-symbols-outlined text-[12px] text-[#00affe]/40">
+                                                  arrow_forward
+                                                </span>
+                                              </div>
+                                            ))}
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setExpandedTrackStops((prev) => ({
+                                                  ...prev,
+                                                  [groupKey]: false,
+                                                }))
+                                              }
+                                              className="text-[10px] font-bold text-[#006493] hover:underline px-1 cursor-pointer"
+                                            >
+                                              Hide
+                                            </button>
+                                          </>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedTrackStops((prev) => ({
+                                                ...prev,
+                                                [groupKey]: true,
+                                              }))
+                                            }
+                                            className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#006493] bg-[#e6f5ff] hover:bg-[#d1ecff] border border-[#00affe]/30 px-2 py-0.5 rounded-full transition cursor-pointer"
+                                          >
+                                            +{seg.stops.length} stop{seg.stops.length > 1 ? 's' : ''}
+                                          </button>
+                                        )}
+                                        {showArrow && (
+                                          <span className="material-symbols-outlined text-[14px] text-[#00affe]/50">
+                                            arrow_forward
+                                          </span>
+                                        )}
                                       </div>
-                                      {idx < allStops.length - 1 && (
-                                        <span className="material-symbols-outlined text-[14px] text-[#00affe]/50 -mt-2">arrow_forward</span>
-                                      )}
-                                    </div>
-                                  ));
+                                    );
+                                  });
                                 })()}
                               </div>
 
@@ -1364,6 +1479,15 @@ export default function HomeClient({
                                 );
                               })()}
                             </div>
+                            {schedule.is_bookable_for_route === false && (
+                              <p className="mt-2 text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 max-w-md">
+                                <span className="material-symbols-outlined text-[14px] text-amber-700 shrink-0 mt-0.5">info</span>
+                                <span>
+                                  {schedule.booking_restriction_message ||
+                                    'Seat booking is available only for main timed stations on this bus.'}
+                                </span>
+                              </p>
+                            )}
                           </div>
                           
                           <div className="flex flex-col items-end gap-2">
@@ -1371,8 +1495,18 @@ export default function HomeClient({
                             {(() => {
                               const isSeatBookingDisabled =
                                 schedule.vehicles?.seat_booking_enabled === false
+                              const isUntimedRouteBooking =
+                                schedule.is_bookable_for_route === false
+                              const advanceCheck = isWithinAdvanceBookingWindow(
+                                schedule.departure_time,
+                                schedule.vehicles?.advance_booking_days,
+                                nowMs > 0 ? new Date(nowMs) : new Date()
+                              )
+                              const isAdvanceRestricted = !advanceCheck.allowed
                               const isBookingClosed =
                                 isSeatBookingDisabled ||
+                                isUntimedRouteBooking ||
+                                isAdvanceRestricted ||
                                 (nowMs > 0 &&
                                   !isNaN(depDateObj.getTime()) &&
                                   depDateObj.getTime() - nowMs <= 10 * 60 * 1000)
@@ -1380,6 +1514,14 @@ export default function HomeClient({
                                 <button
                                   type="button"
                                   disabled={isBookingClosed}
+                                  title={
+                                    isUntimedRouteBooking
+                                      ? schedule.booking_restriction_message ||
+                                        'Seat booking is available only for main timed stations.'
+                                      : isAdvanceRestricted
+                                        ? advanceCheck.error
+                                        : undefined
+                                  }
                                   onClick={() => {
                                     if (!isBookingClosed) setSeatModalSchedule(schedule)
                                   }}
@@ -1392,15 +1534,25 @@ export default function HomeClient({
                                   <span className="material-symbols-outlined text-[17px]">
                                     {isSeatBookingDisabled
                                       ? 'block'
-                                      : isBookingClosed
-                                        ? 'schedule'
-                                        : 'event_seat'}
+                                      : isUntimedRouteBooking
+                                        ? 'info'
+                                        : isAdvanceRestricted
+                                          ? 'event_busy'
+                                          : isBookingClosed
+                                            ? 'schedule'
+                                            : 'event_seat'}
                                   </span>
                                   {isSeatBookingDisabled
                                     ? 'Booking Off'
-                                    : isBookingClosed
-                                      ? 'Booking Closed'
-                                      : 'Select Seats'}
+                                    : isUntimedRouteBooking
+                                      ? 'Main Stations Only'
+                                      : isAdvanceRestricted
+                                        ? formatAdvanceBookingButtonLabel(
+                                            schedule.vehicles?.advance_booking_days
+                                          )
+                                        : isBookingClosed
+                                          ? 'Booking Closed'
+                                          : 'Select Seats'}
                                 </button>
                               )
                             })()}
@@ -1964,6 +2116,8 @@ export default function HomeClient({
           schedule={seatModalSchedule}
           travelDate={searchParams.travelDate}
           requestedSeatsHint={parseInt(searchParams.seats || '1', 10) || 1}
+          pickupId={searchParams.pickupId}
+          destinationId={searchParams.destinationId}
           onClose={() => setSeatModalSchedule(null)}
           onBooked={handleSeatBooked}
         />

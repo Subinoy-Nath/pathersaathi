@@ -17,6 +17,15 @@ import {
 import { getSafeErrorMessage, sanitizeUserFacingMessage } from '@/lib/errorMessages'
 import { isValidIntInRange, isValidIsoDate, isValidUuid, sanitizePlainText } from '@/lib/inputValidation'
 import { normalizeIndianPhoneNumber } from '@/utils/phone'
+import {
+  formatSearchAdvanceLimitError,
+  getIstDateString,
+  isWithinAdvanceBookingWindow,
+} from '@/lib/advanceBooking'
+import {
+  StationTimeEntry,
+  evaluateRouteBookingEligibility,
+} from '@/lib/routeStops'
 
 async function ensureBookingChannelAvailable(channel: 'ticket' | 'whole_bus'): Promise<string | null> {
   const settings = await getPlatformSettings()
@@ -81,7 +90,9 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
       id,
       origin_id,
       destination_id,
-      route_stops ( location_id, stop_order )
+      origin:locations!routes_origin_id_fkey ( name ),
+      destination:locations!routes_destination_id_fkey ( name ),
+      route_stops ( location_id, custom_name, stop_order, location:locations ( name ) )
     `)
     .eq('is_active', true)
     .is('deleted_at', null);
@@ -90,7 +101,7 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     return { success: false, error: 'No active routes found.' }
   }
 
-  const validRouteIds = routes.filter(route => {
+  const validRoutes = routes.filter(route => {
     let pickupOrder = -1;
     let destOrder = -1;
 
@@ -108,7 +119,9 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     }
 
     return pickupOrder !== -1 && destOrder !== -1 && pickupOrder < destOrder;
-  }).map(r => r.id);
+  });
+  const validRouteIds = validRoutes.map(r => r.id);
+  const routeById = new Map(validRoutes.map(r => [r.id, r]));
 
   if (validRouteIds.length === 0) {
     return { success: false, error: 'No active route found for these locations.' }
@@ -131,13 +144,15 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     .from('schedules')
     .select(`
       id, 
+      route_id,
       departure_time, 
       arrival_time, 
       total_seats,
       available_seats, 
       base_fare,
       status,
-      vehicles(id, name, registration_number, features, capacity_seats, seat_booking_enabled, image_url, image_urls)
+      station_times,
+      vehicles(id, name, registration_number, features, capacity_seats, seat_booking_enabled, advance_booking_days, image_url, image_urls)
     `)
     .in('route_id', validRouteIds)
     .eq('status', 'scheduled')
@@ -219,6 +234,24 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     }
   }
 
+  const now = new Date()
+  const todayIst = getIstDateString(now) || ''
+  const advanceBookableSchedules = seatBookableSchedules.filter((schedule) => {
+    const v = schedule.vehicles as { advance_booking_days?: number | null } | null
+    return isWithinAdvanceBookingWindow(schedule.departure_time, v?.advance_booking_days, now).allowed
+  })
+
+  if (advanceBookableSchedules.length === 0) {
+    const limits = seatBookableSchedules.map((schedule) => {
+      const v = schedule.vehicles as { advance_booking_days?: number | null } | null
+      return v?.advance_booking_days
+    })
+    return {
+      success: false,
+      error: formatSearchAdvanceLimitError(limits, todayIst),
+    }
+  }
+
   // Lookup dynamic fares
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: dynamicFares } = await (supabase as any)
@@ -228,7 +261,7 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
     .eq('destination_id', destinationId) as { data: { is_ac: boolean; fare_amount: number }[] | null };
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const formattedSchedules = seatBookableSchedules.map((schedule: any) => {
+  const formattedSchedules = advanceBookableSchedules.map((schedule: any) => {
     const features = schedule.vehicles?.features || "";
     const isAc = features.includes("AC") && !features.includes("Non-AC");
     
@@ -240,11 +273,24 @@ export async function searchSchedules(pickupId: string, destinationId: string, t
       }
     }
     
+    const routeInfo = routeById.get(schedule.route_id)
+    const bookingEligibility = evaluateRouteBookingEligibility(
+      routeInfo as Parameters<typeof evaluateRouteBookingEligibility>[0],
+      Array.isArray(schedule.station_times)
+        ? (schedule.station_times as unknown as StationTimeEntry[])
+        : null,
+      pickupId,
+      destinationId
+    )
+    
     return {
       ...schedule,
       total_seats: schedule.total_seats || schedule.vehicles?.capacity_seats || 30,
       vehicles: schedule.vehicles ? { ...schedule.vehicles, is_ac: isAc } : null,
-      base_fare
+      base_fare,
+      is_bookable_for_route: bookingEligibility.bookable,
+      untimed_booking_stops: bookingEligibility.untimedStops,
+      booking_restriction_message: bookingEligibility.message || null,
     };
   });
 
@@ -339,6 +385,8 @@ export async function createTicketBooking(formData: FormData) {
   const seatsStr = formData.get('seats') as string
   const seatNumbersRaw = formData.get('seatNumbers') as string | null
   const travelDate = formData.get('travelDate') as string
+  const pickupId = ((formData.get('pickupId') as string) || '').trim()
+  const destinationId = ((formData.get('destinationId') as string) || '').trim()
 
   if (!scheduleId || !travelDate) {
     return { success: false, error: 'Missing booking details. Please try again.' }
@@ -349,11 +397,31 @@ export async function createTicketBooking(formData: FormData) {
   if (!isValidIsoDate(travelDate)) {
     return { success: false, error: 'Invalid travel date.' }
   }
+  if (pickupId && !isValidUuid(pickupId)) {
+    return { success: false, error: 'Invalid pickup location.' }
+  }
+  if (destinationId && !isValidUuid(destinationId)) {
+    return { success: false, error: 'Invalid destination location.' }
+  }
 
   // 4. Verify schedule is valid and available
   const { data: schedule, error: scheduleError } = await supabase
     .from('schedules')
-    .select('id, departure_time, total_seats, available_seats, vehicles(owner_id, seat_layout, seat_booking_enabled, users!vehicles_owner_id_fkey(whatsapp_number))')
+    .select(`
+      id,
+      departure_time,
+      total_seats,
+      available_seats,
+      station_times,
+      routes(
+        origin_id,
+        destination_id,
+        origin:locations!routes_origin_id_fkey(name),
+        destination:locations!routes_destination_id_fkey(name),
+        route_stops(location_id, custom_name, location:locations(name))
+      ),
+      vehicles(owner_id, seat_layout, seat_booking_enabled, advance_booking_days, users!vehicles_owner_id_fkey(whatsapp_number))
+    `)
     .eq('id', scheduleId)
     .eq('status', 'scheduled')
     .is('deleted_at', null)
@@ -363,9 +431,29 @@ export async function createTicketBooking(formData: FormData) {
     return { success: false, error: 'Schedule not found or no longer available.' }
   }
 
+  if (pickupId && destinationId) {
+    const eligibility = evaluateRouteBookingEligibility(
+      schedule.routes as unknown as Parameters<typeof evaluateRouteBookingEligibility>[0],
+      Array.isArray(schedule.station_times)
+        ? (schedule.station_times as unknown as StationTimeEntry[])
+        : null,
+      pickupId,
+      destinationId
+    )
+    if (!eligibility.bookable) {
+      return {
+        success: false,
+        error:
+          eligibility.message ||
+          'Seat booking is available only for main timed stations on this bus.',
+      }
+    }
+  }
+
   const vehicleData = schedule.vehicles as {
     seat_layout?: unknown
     seat_booking_enabled?: boolean
+    advance_booking_days?: number | null
     users?: { whatsapp_number?: string } | null
   } | null | undefined
 
@@ -373,6 +461,20 @@ export async function createTicketBooking(formData: FormData) {
     return {
       success: false,
       error: 'Seat booking is currently disabled for this bus.',
+    }
+  }
+
+  const advanceCheck = isWithinAdvanceBookingWindow(
+    schedule.departure_time,
+    vehicleData?.advance_booking_days,
+    new Date()
+  )
+  if (!advanceCheck.allowed) {
+    return {
+      success: false,
+      error:
+        advanceCheck.error ||
+        'This travel date is outside the advance seat booking window for this bus.',
     }
   }
 

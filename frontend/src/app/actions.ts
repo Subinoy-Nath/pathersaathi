@@ -445,7 +445,7 @@ export async function createTicketBooking(formData: FormData) {
         success: false,
         error:
           eligibility.message ||
-          'Seat booking is available only for main timed stations on this bus.',
+          'Booking is not available from this station. Please modify your search.',
       }
     }
   }

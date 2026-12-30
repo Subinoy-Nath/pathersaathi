@@ -49,9 +49,9 @@ export default async function ServerDashboardPage() {
     )
   }
 
-  // 3. Load profile name, platform settings, operators, counts, and recent (last 7 days) server notifications in parallel
+  // 3. Load profile name, platform settings, operators, counts, recent notifications, and FAQs in parallel
   const notificationsCutoffIso = getSevenDaysAgoIso()
-  const [profileRes, platformSettings, operatorsRes, vehiclesRes, templatesRes, schedulesRes, notificationsRes] = await Promise.all([
+  const [profileRes, platformSettings, operatorsRes, vehiclesRes, templatesRes, schedulesRes, notificationsRes, faqsRes] = await Promise.all([
     supabase.from('users').select('name').eq('id', user.id).single(),
     getPlatformSettings(),
     supabase
@@ -81,6 +81,11 @@ export default async function ServerDashboardPage() {
       .gte('created_at', notificationsCutoffIso)
       .order('created_at', { ascending: false })
       .limit(50),
+    supabase
+      .from('faqs')
+      .select('id, question, answer, display_order, is_active, updated_at')
+      .order('display_order', { ascending: true })
+      .order('created_at', { ascending: true }),
   ])
 
   const vehicleCountByOwner = new Map<string, number>()
@@ -142,6 +147,7 @@ export default async function ServerDashboardPage() {
           target_role: n.target_role as 'all' | 'customer' | 'operator' | 'driver',
         }))
       }
+      initialFaqs={faqsRes.data || []}
     />
   )
 }

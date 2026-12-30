@@ -171,11 +171,10 @@ export function evaluateRouteBookingEligibility(
   checkLocation(destinationId)
 
   if (untimedStops.length > 0) {
-    const namesLabel = untimedStops.join(' and ')
     return {
       bookable: false,
       untimedStops,
-      message: `Seat booking is available only for main timed stations. ${namesLabel} ${untimedStops.length === 1 ? 'does' : 'do'} not have a scheduled time.`,
+      message: 'Booking is not available from this station. Please modify your search.',
     }
   }
 

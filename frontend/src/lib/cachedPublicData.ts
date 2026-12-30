@@ -114,6 +114,33 @@ export const getCachedActiveBroadcasts = unstable_cache(
   { revalidate: 60, tags: ['broadcasts'] }
 )
 
+export type PublicFaqRow = Pick<
+  Database['public']['Tables']['faqs']['Row'],
+  'id' | 'question' | 'answer' | 'display_order'
+>
+
+export const getCachedActiveFaqs = unstable_cache(
+  async (): Promise<PublicFaqRow[]> => {
+    const supabase = createPublicClient()
+    if (!supabase) return []
+
+    const { data, error } = await supabase
+      .from('faqs')
+      .select('id, question, answer, display_order')
+      .eq('is_active', true)
+      .order('display_order', { ascending: true })
+      .order('created_at', { ascending: true })
+
+    if (error) {
+      console.error('Failed to fetch cached FAQs:', error.message)
+      return []
+    }
+    return data || []
+  },
+  ['public-active-faqs-v2'],
+  { revalidate: 3600, tags: ['faqs'] }
+)
+
 export const getCachedPlatformSettings = unstable_cache(
   async (): Promise<PlatformSettings> => {
     const supabase = createPublicClient()

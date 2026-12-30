@@ -119,7 +119,10 @@ describe('routeStops helpers', () => {
     )
     assert.equal(blockedDest.bookable, false)
     assert.deepEqual(blockedDest.untimedStops, ['Kaliganj'])
-    assert.match(blockedDest.message || '', /Kaliganj/)
+    assert.equal(
+      blockedDest.message,
+      'Booking is not available from this station. Please modify your search.'
+    )
 
     // Untimed intermediate -> Destination -> NOT bookable
     const blockedPickup = evaluateRouteBookingEligibility(
@@ -130,6 +133,10 @@ describe('routeStops helpers', () => {
     )
     assert.equal(blockedPickup.bookable, false)
     assert.deepEqual(blockedPickup.untimedStops, ['Kaliganj'])
+    assert.equal(
+      blockedPickup.message,
+      'Booking is not available from this station. Please modify your search.'
+    )
 
     // Legacy schedule with null station_times: origin->dest bookable, intermediate NOT bookable
     assert.equal(

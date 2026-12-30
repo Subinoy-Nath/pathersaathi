@@ -5,6 +5,7 @@ import {
   getCachedLocations,
   getCachedActiveVehicles,
   getCachedActiveBroadcasts,
+  getCachedActiveFaqs,
   getCachedPlatformSettings,
   fetchUpcomingWholeVehicleReservations,
 } from '@/lib/cachedPublicData'
@@ -17,11 +18,12 @@ export default async function Home({
   const resolvedParams = searchParams ? await searchParams : undefined
   const initialTab = resolvedParams?.tab === 'track' ? 'track' : 'book'
 
-  const [todayRange, locations, vehicles, broadcasts, { user }, platformSettings] = await Promise.all([
+  const [todayRange, locations, vehicles, broadcasts, faqs, { user }, platformSettings] = await Promise.all([
     getTodayIstRange(),
     getCachedLocations(),
     getCachedActiveVehicles(),
     getCachedActiveBroadcasts(),
+    getCachedActiveFaqs(),
     getCachedAuthSession(),
     getCachedPlatformSettings(),
   ])
@@ -41,6 +43,7 @@ export default async function Home({
       locations={locations}
       vehicles={vehicles}
       initialBroadcasts={broadcasts}
+      initialFaqs={faqs}
       initialUser={user ? { id: user.id, email: user.email } : null}
       initialTodaySchedules={initialTodaySchedules}
       initialReservedVehicleIds={initialReservedVehicleIds}

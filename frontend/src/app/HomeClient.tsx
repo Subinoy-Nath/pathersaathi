@@ -18,7 +18,7 @@ import {
   isWithinAdvanceBookingWindow,
   normalizeAdvanceBookingDays,
 } from "@/lib/advanceBooking";
-import { groupStopsIntoTimedSegments } from "@/lib/routeStops";
+import { groupStopsIntoTimedSegments, hasStopTime } from "@/lib/routeStops";
 import SeatSelectionModal, { SeatModalSchedule } from "@/components/booking/SeatSelectionModal";
 import SearchableLocationSelect from "@/components/common/SearchableLocationSelect";
 import VehicleGalleryModal from "@/components/common/VehicleGalleryModal";
@@ -28,11 +28,18 @@ import { normalizeIndianPhoneNumber } from "@/utils/phone";
 
 type Location = Omit<Database['public']['Tables']['locations']['Row'], 'created_by'>;
 type Vehicle = Database['public']['Tables']['vehicles']['Row'];
+type PublicFaq = {
+  id: string;
+  question: string;
+  answer: string;
+  display_order: number;
+};
 
 interface HomeClientProps {
   locations: Location[];
   vehicles: Vehicle[];
   initialBroadcasts?: BroadcastNotificationItem[];
+  initialFaqs?: PublicFaq[];
   initialUser?: { id: string; email?: string } | null;
   initialTodaySchedules?: TodayScheduleItem[];
   initialReservedVehicleIds?: string[];
@@ -59,6 +66,7 @@ export default function HomeClient({
   locations,
   vehicles,
   initialBroadcasts = [],
+  initialFaqs = [],
   initialUser = null,
   initialTodaySchedules = [],
   initialReservedVehicleIds = [],
@@ -268,6 +276,7 @@ export default function HomeClient({
     total_seats: number;
     available_seats: number;
     base_fare: number | null;
+    station_times?: Array<{ name: string; stop_order?: number; time?: string | null }> | null;
     is_bookable_for_route?: boolean;
     untimed_booking_stops?: string[];
     booking_restriction_message?: string | null;
@@ -1447,11 +1456,94 @@ export default function HomeClient({
                               {isFirstUpcoming && <span className="text-[10px] px-2 py-0.5 bg-[#004d40] text-white rounded-full font-bold">Starts Next</span>}
                               {!isUpcoming && <span className="text-[10px] px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full font-semibold">Earlier Today</span>}
                             </h4>
-                            <div className="flex items-center gap-2 text-sm text-[#3f4945] mt-1">
-                              <span className="font-semibold text-[#006493]">{depTime}</span>
-                              <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-                              <span className="font-semibold text-[#006493]">{arrTime}</span>
-                            </div>
+                            {(() => {
+                              const rawStops = Array.isArray(schedule.station_times)
+                                ? schedule.station_times
+                                : []
+                              const startStop = rawStops.length > 0 ? rawStops[0] : null
+                              const endStop = rawStops.length >= 2 ? rawStops[rawStops.length - 1] : null
+                              const intermediateStops = rawStops.length > 2 ? rawStops.slice(1, -1) : []
+                              const dropdownKey = `search-mid-${schedule.id}`
+                              const isExpanded = Boolean(expandedTrackStops[dropdownKey])
+
+                              if (!startStop || !endStop) {
+                                return (
+                                  <div className="flex items-center gap-2 text-sm text-[#3f4945] mt-1.5">
+                                    <span className="font-semibold text-[#006493]">{depTime}</span>
+                                    <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                                    <span className="font-semibold text-[#006493]">{arrTime}</span>
+                                  </div>
+                                )
+                              }
+
+                              return (
+                                <div className="mt-2 space-y-2 max-w-md">
+                                  <div className="flex items-center gap-2 flex-wrap px-3 py-2 bg-gray-50 border border-gray-100 rounded-xl">
+                                    <div className="flex flex-col">
+                                      <span className="text-xs font-bold text-[#00342b] leading-tight">
+                                        {startStop.name}
+                                      </span>
+                                      <span className="text-[11px] font-bold text-[#006493] font-mono">
+                                        {hasStopTime(startStop.time) ? startStop.time : depTime}
+                                      </span>
+                                    </div>
+
+                                    <span className="material-symbols-outlined text-[14px] text-[#00affe]">
+                                      arrow_forward
+                                    </span>
+
+                                    <div className="flex flex-col">
+                                      <span className="text-xs font-bold text-[#00342b] leading-tight">
+                                        {endStop.name}
+                                      </span>
+                                      <span className="text-[11px] font-bold text-[#006493] font-mono">
+                                        {hasStopTime(endStop.time) ? endStop.time : arrTime}
+                                      </span>
+                                    </div>
+
+                                    {intermediateStops.length > 0 && (
+                                      <button
+                                        type="button"
+                                        aria-expanded={isExpanded}
+                                        onClick={() =>
+                                          setExpandedTrackStops((prev) => ({
+                                            ...prev,
+                                            [dropdownKey]: !prev[dropdownKey],
+                                          }))
+                                        }
+                                        className="ml-auto inline-flex items-center gap-0.5 text-[10px] font-bold text-[#006493] bg-[#e6f5ff] hover:bg-[#d1ecff] border border-[#00affe]/30 px-2 py-1 rounded-full transition cursor-pointer shrink-0"
+                                      >
+                                        {intermediateStops.length} stop{intermediateStops.length > 1 ? 's' : ''}
+                                        <span className="material-symbols-outlined text-[14px]">
+                                          {isExpanded ? 'expand_less' : 'expand_more'}
+                                        </span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {intermediateStops.length > 0 && isExpanded && (
+                                    <div className="px-3 py-2 bg-white border border-gray-200 rounded-xl divide-y divide-gray-100">
+                                      {intermediateStops.map((stop, sIdx) => (
+                                        <div
+                                          key={`${dropdownKey}-${sIdx}`}
+                                          className="flex items-center justify-between gap-3 py-1.5 text-xs"
+                                        >
+                                          <span className="font-semibold text-[#3f4945] flex items-center gap-1.5 min-w-0 truncate">
+                                            <span className="w-1.5 h-1.5 rounded-full bg-[#00affe] shrink-0" />
+                                            {stop.name}
+                                          </span>
+                                          {hasStopTime(stop.time) && (
+                                            <span className="font-mono text-[11px] font-bold text-[#006493] shrink-0">
+                                              {stop.time}
+                                            </span>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })()}
                             <div className="mt-2 flex flex-wrap items-center gap-2">
                               <span className="text-xs font-semibold px-2 py-0.5 bg-green-50 text-green-700 rounded-md inline-block">
                                 {schedule.available_seats} Seats Available
@@ -1484,7 +1576,7 @@ export default function HomeClient({
                                 <span className="material-symbols-outlined text-[14px] text-amber-700 shrink-0 mt-0.5">info</span>
                                 <span>
                                   {schedule.booking_restriction_message ||
-                                    'Seat booking is available only for main timed stations on this bus.'}
+                                    'Booking is not available from this station. Please modify your search.'}
                                 </span>
                               </p>
                             )}
@@ -1517,7 +1609,7 @@ export default function HomeClient({
                                   title={
                                     isUntimedRouteBooking
                                       ? schedule.booking_restriction_message ||
-                                        'Seat booking is available only for main timed stations.'
+                                        'Booking is not available from this station. Please modify your search.'
                                       : isAdvanceRestricted
                                         ? advanceCheck.error
                                         : undefined
@@ -1545,7 +1637,7 @@ export default function HomeClient({
                                   {isSeatBookingDisabled
                                     ? 'Booking Off'
                                     : isUntimedRouteBooking
-                                      ? 'Main Stations Only'
+                                      ? 'Booking Unavailable'
                                       : isAdvanceRestricted
                                         ? formatAdvanceBookingButtonLabel(
                                             schedule.vehicles?.advance_booking_days
@@ -1957,40 +2049,29 @@ export default function HomeClient({
       </section>
 
       {/* AI SEO FAQ Section */}
-      <section className="py-16 bg-white border-t border-[#bfc9c4]/30">
-        <div className="container mx-auto px-5 lg:px-10 max-w-4xl">
-          <h2 className="text-3xl font-bold text-[#00342b] mb-10 text-center">Frequently Asked Questions</h2>
-          <div className="space-y-8">
-            <div className="p-6 md:p-8 bg-[#f8fafb] rounded-3xl border border-[#e1e3e4] hover:shadow-md transition-shadow">
-              <h3 className="text-lg md:text-xl font-bold text-[#00342b] mb-3 flex items-start gap-3">
-                <span className="material-symbols-outlined text-[#00affe] mt-0.5 shrink-0">help</span>
-                What is Pather Saathi?
-              </h3>
-              <p className="text-[#3f4945] leading-relaxed ml-0 md:ml-9">
-                Pather Saathi is the premier ultra-local fleet booking platform connecting the regions of Sribhumi, Silchar, and Hailakandi in Barak Valley, Assam. We provide secure online seat booking and whole vehicle chartering with verified operators to ensure safe and reliable journeys.
-              </p>
-            </div>
-            <div className="p-6 md:p-8 bg-[#f8fafb] rounded-3xl border border-[#e1e3e4] hover:shadow-md transition-shadow">
-              <h3 className="text-lg md:text-xl font-bold text-[#00342b] mb-3 flex items-start gap-3">
-                <span className="material-symbols-outlined text-[#00affe] mt-0.5 shrink-0">help</span>
-                How do I book a bus in Barak Valley?
-              </h3>
-              <p className="text-[#3f4945] leading-relaxed ml-0 md:ml-9">
-                To book a bus in Barak Valley through Pather Saathi, simply create a free account, select your pickup and destination locations, choose your travel date, and confirm your seat. Your booking will be instantly sent to the operator for final confirmation.
-              </p>
-            </div>
-            <div className="p-6 md:p-8 bg-[#f8fafb] rounded-3xl border border-[#e1e3e4] hover:shadow-md transition-shadow">
-              <h3 className="text-lg md:text-xl font-bold text-[#00342b] mb-3 flex items-start gap-3">
-                <span className="material-symbols-outlined text-[#00affe] mt-0.5 shrink-0">help</span>
-                Can I charter a whole vehicle in Silchar or Sribhumi?
-              </h3>
-              <p className="text-[#3f4945] leading-relaxed ml-0 md:ml-9">
-                Yes, Pather Saathi allows you to easily request whole vehicle charters in Silchar, Sribhumi, and Hailakandi. Navigate to the Charter section on our homepage, select your travel dates, and submit a request to our verified local fleet operators.
-              </p>
+      {initialFaqs.length > 0 && (
+        <section className="py-16 bg-white border-t border-[#bfc9c4]/30">
+          <div className="container mx-auto px-5 lg:px-10 max-w-4xl">
+            <h2 className="text-3xl font-bold text-[#00342b] mb-10 text-center">Frequently Asked Questions</h2>
+            <div className="space-y-8">
+              {initialFaqs.map((faq) => (
+                <div
+                  key={faq.id}
+                  className="p-6 md:p-8 bg-[#f8fafb] rounded-3xl border border-[#e1e3e4] hover:shadow-md transition-shadow"
+                >
+                  <h3 className="text-lg md:text-xl font-bold text-[#00342b] mb-3 flex items-start gap-3">
+                    <span className="material-symbols-outlined text-[#00affe] mt-0.5 shrink-0">help</span>
+                    {faq.question}
+                  </h3>
+                  <p className="text-[#3f4945] leading-relaxed ml-0 md:ml-9 whitespace-pre-line">
+                    {faq.answer}
+                  </p>
+                </div>
+              ))}
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {charterPhoneModalOpen && (
         <div

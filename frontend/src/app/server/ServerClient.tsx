@@ -15,6 +15,10 @@ import {
   updatePlatformControls,
   sendServerNotification,
   deleteServerNotification,
+  createFaq,
+  updateFaq,
+  toggleFaqStatus,
+  deleteFaq,
 } from './actions'
 import type {
   NotificationSeverity,
@@ -38,11 +42,21 @@ export interface OperatorRecord {
   created_at: string
 }
 
+export interface FaqRecord {
+  id: string
+  question: string
+  answer: string
+  display_order: number
+  is_active: boolean
+  updated_at: string
+}
+
 interface ServerClientProps {
   serverAdminName: string
   initialSettings: PlatformSettings
   initialOperators: OperatorRecord[]
   initialNotifications: ServerNotificationItem[]
+  initialFaqs: FaqRecord[]
 }
 
 const NOTICE_VARIANT_STYLES: Record<
@@ -80,9 +94,118 @@ export default function ServerClient({
   initialSettings,
   initialOperators,
   initialNotifications,
+  initialFaqs,
 }: ServerClientProps) {
   const router = useRouter()
-  const [activeSection, setActiveSection] = useState<'controls' | 'operators' | 'notifications'>('controls')
+  const [activeSection, setActiveSection] = useState<'controls' | 'operators' | 'notifications' | 'faqs'>('controls')
+
+  // FAQ Management state
+  const [newFaqQuestion, setNewFaqQuestion] = useState('')
+  const [newFaqAnswer, setNewFaqAnswer] = useState('')
+  const [newFaqOrder, setNewFaqOrder] = useState('')
+  const [newFaqActive, setNewFaqActive] = useState(true)
+  const [creatingFaq, setCreatingFaq] = useState(false)
+  const [editingFaq, setEditingFaq] = useState<{
+    id: string
+    question: string
+    answer: string
+    display_order: string
+    is_active: boolean
+  } | null>(null)
+  const [savingFaqId, setSavingFaqId] = useState<string | null>(null)
+  const [busyFaqId, setBusyFaqId] = useState<string | null>(null)
+
+  const handleCreateFaq = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (creatingFaq) return
+    setCreatingFaq(true)
+    try {
+      const fd = new FormData()
+      fd.set('question', newFaqQuestion.trim())
+      fd.set('answer', newFaqAnswer.trim())
+      fd.set('display_order', newFaqOrder.trim())
+      fd.set('is_active', String(newFaqActive))
+      const res = await createFaq(fd)
+      if (!res.success) {
+        toast.error(res.error || 'Failed to add FAQ.')
+      } else {
+        toast.success(res.message || 'FAQ added!')
+        setNewFaqQuestion('')
+        setNewFaqAnswer('')
+        setNewFaqOrder('')
+        setNewFaqActive(true)
+        router.refresh()
+      }
+    } catch {
+      toast.error('Unexpected error while adding FAQ.')
+    } finally {
+      setCreatingFaq(false)
+    }
+  }
+
+  const handleSaveEditFaq = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editingFaq || savingFaqId) return
+    setSavingFaqId(editingFaq.id)
+    try {
+      const fd = new FormData()
+      fd.set('id', editingFaq.id)
+      fd.set('question', editingFaq.question.trim())
+      fd.set('answer', editingFaq.answer.trim())
+      fd.set('display_order', editingFaq.display_order.trim())
+      fd.set('is_active', String(editingFaq.is_active))
+      const res = await updateFaq(fd)
+      if (!res.success) {
+        toast.error(res.error || 'Failed to update FAQ.')
+      } else {
+        toast.success(res.message || 'FAQ updated!')
+        setEditingFaq(null)
+        router.refresh()
+      }
+    } catch {
+      toast.error('Unexpected error while updating FAQ.')
+    } finally {
+      setSavingFaqId(null)
+    }
+  }
+
+  const handleToggleFaq = async (faq: FaqRecord) => {
+    if (busyFaqId) return
+    setBusyFaqId(faq.id)
+    try {
+      const res = await toggleFaqStatus(faq.id, !faq.is_active)
+      if (!res.success) {
+        toast.error(res.error || 'Failed to update FAQ visibility.')
+      } else {
+        toast.success(res.message || 'FAQ visibility updated.')
+        router.refresh()
+      }
+    } catch {
+      toast.error('Unexpected error updating FAQ visibility.')
+    } finally {
+      setBusyFaqId(null)
+    }
+  }
+
+  const handleDeleteFaq = async (faq: FaqRecord) => {
+    if (busyFaqId) return
+    if (!confirm(`Delete FAQ "${faq.question}"? This cannot be undone.`)) return
+    setBusyFaqId(faq.id)
+    try {
+      const res = await deleteFaq(faq.id)
+      if (!res.success) {
+        toast.error(res.error || 'Failed to delete FAQ.')
+      } else {
+        toast.success(res.message || 'FAQ deleted.')
+        if (editingFaq?.id === faq.id) setEditingFaq(null)
+        router.refresh()
+      }
+    } catch {
+      toast.error('Unexpected error deleting FAQ.')
+    } finally {
+      setBusyFaqId(null)
+    }
+  }
 
   // Push / Navbar Notifications state
   const [notifTitle, setNotifTitle] = useState('')
@@ -447,6 +570,19 @@ export default function ServerClient({
               <span className="text-sm">Notifications ({initialNotifications.length})</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setActiveSection('faqs')}
+              className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-all ease-in-out text-left ${
+                activeSection === 'faqs'
+                  ? 'bg-[#00affe] text-[#003f5f] font-bold'
+                  : 'text-[#3f4945] hover:bg-[#e6e8e9] hover:translate-x-1 duration-300'
+              }`}
+            >
+              <span className="material-symbols-outlined">quiz</span>
+              <span className="text-sm">FAQs ({initialFaqs.length})</span>
+            </button>
+
             <Link
               href="/"
               className="flex items-center gap-3 px-4 py-3 text-[#3f4945] hover:bg-[#e6e8e9] rounded-lg hover:translate-x-1 duration-300"
@@ -565,6 +701,18 @@ export default function ServerClient({
             >
               <span className="material-symbols-outlined text-[18px]">notifications_active</span>
               Alerts ({initialNotifications.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('faqs')}
+              className={`flex-1 py-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                activeSection === 'faqs'
+                  ? 'bg-[#00affe] text-[#003f5f]'
+                  : 'text-[#3f4945]'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[18px]">quiz</span>
+              FAQs ({initialFaqs.length})
             </button>
           </div>
 
@@ -1130,6 +1278,299 @@ export default function ServerClient({
                     </div>
                   )}
                 </div>
+              </div>
+            </section>
+          ) : activeSection === 'faqs' ? (
+            /* FAQ MANAGEMENT PANEL */
+            <section className="space-y-6">
+              <div>
+                <h2 className="text-xl font-bold text-[#00342b]">Frequently Asked Questions</h2>
+                <p className="text-sm text-[#3f4945]">
+                  Add new FAQs, edit existing questions and answers, control display order, or hide/delete entries shown on the homepage.
+                </p>
+              </div>
+
+              {/* Add New FAQ Card */}
+              <form
+                onSubmit={handleCreateFaq}
+                className="bg-white rounded-2xl border border-[#bfc9c4]/40 shadow-sm p-5 sm:p-6 space-y-4"
+              >
+                <div className="flex items-center gap-2 text-sm font-bold text-[#00342b]">
+                  <span className="material-symbols-outlined text-[20px] text-[#006493]">add_circle</span>
+                  Add New FAQ
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                  <div className="md:col-span-3 space-y-1.5">
+                    <label htmlFor="new-faq-question" className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                      Question *
+                    </label>
+                    <input
+                      id="new-faq-question"
+                      type="text"
+                      required
+                      minLength={3}
+                      maxLength={300}
+                      value={newFaqQuestion}
+                      onChange={(e) => setNewFaqQuestion(e.target.value)}
+                      placeholder="e.g., How do I track my bus live?"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm font-semibold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="new-faq-order" className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                      Order <span className="font-normal normal-case text-[#707975]">(Optional)</span>
+                    </label>
+                    <input
+                      id="new-faq-order"
+                      type="number"
+                      min={0}
+                      max={9999}
+                      value={newFaqOrder}
+                      onChange={(e) => setNewFaqOrder(e.target.value)}
+                      placeholder="Auto"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm font-semibold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="new-faq-answer" className="text-xs font-bold uppercase tracking-wider text-[#3f4945]">
+                    Answer *
+                  </label>
+                  <textarea
+                    id="new-faq-answer"
+                    required
+                    minLength={3}
+                    maxLength={2000}
+                    rows={3}
+                    value={newFaqAnswer}
+                    onChange={(e) => setNewFaqAnswer(e.target.value)}
+                    placeholder="Write a clear, helpful answer for passengers..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#bfc9c4]/20">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-[#00342b] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newFaqActive}
+                      onChange={(e) => setNewFaqActive(e.target.checked)}
+                      className="w-4 h-4 accent-[#004d40] rounded"
+                    />
+                    Visible on homepage immediately
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={creatingFaq}
+                    className="bg-[#00342b] hover:bg-[#065043] text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-sm transition disabled:opacity-60 flex items-center gap-2"
+                  >
+                    <span className={`material-symbols-outlined text-[16px] ${creatingFaq ? 'animate-spin' : ''}`}>
+                      {creatingFaq ? 'progress_activity' : 'add'}
+                    </span>
+                    {creatingFaq ? 'Adding...' : 'Add FAQ'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Existing FAQs List */}
+              <div className="space-y-3">
+                {initialFaqs.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-dashed border-[#bfc9c4] p-10 text-center text-sm text-[#707975]">
+                    No FAQs yet. Add your first question above.
+                  </div>
+                ) : (
+                  initialFaqs.map((faq) => {
+                    const isEditing = editingFaq?.id === faq.id
+                    const isBusy = busyFaqId === faq.id || savingFaqId === faq.id
+                    return (
+                      <div
+                        key={faq.id}
+                        className="bg-white rounded-2xl border border-[#bfc9c4]/40 shadow-sm p-5 space-y-3"
+                      >
+                        {isEditing && editingFaq ? (
+                          <form onSubmit={handleSaveEditFaq} className="space-y-4">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold uppercase tracking-wider text-[#006493] bg-[#e6f5ff] border border-[#00affe]/30 px-2.5 py-0.5 rounded-full">
+                                Editing FAQ
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setEditingFaq(null)}
+                                className="text-xs font-bold text-[#707975] hover:text-[#191c1d]"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                              <div className="md:col-span-3 space-y-1">
+                                <label className="text-[11px] font-bold uppercase tracking-wider text-[#3f4945]">
+                                  Question *
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  minLength={3}
+                                  maxLength={300}
+                                  value={editingFaq.question}
+                                  onChange={(e) =>
+                                    setEditingFaq((prev) =>
+                                      prev ? { ...prev, question: e.target.value } : null
+                                    )
+                                  }
+                                  className="w-full px-3.5 py-2 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm font-semibold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <label className="text-[11px] font-bold uppercase tracking-wider text-[#3f4945]">
+                                  Order
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={9999}
+                                  value={editingFaq.display_order}
+                                  onChange={(e) =>
+                                    setEditingFaq((prev) =>
+                                      prev ? { ...prev, display_order: e.target.value } : null
+                                    )
+                                  }
+                                  className="w-full px-3.5 py-2 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm font-semibold text-[#00342b] outline-none focus:ring-2 focus:ring-[#00affe]"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-bold uppercase tracking-wider text-[#3f4945]">
+                                Answer *
+                              </label>
+                              <textarea
+                                required
+                                minLength={3}
+                                maxLength={2000}
+                                rows={3}
+                                value={editingFaq.answer}
+                                onChange={(e) =>
+                                  setEditingFaq((prev) =>
+                                    prev ? { ...prev, answer: e.target.value } : null
+                                  )
+                                }
+                                className="w-full px-3.5 py-2 rounded-xl border border-[#bfc9c4] bg-[#f8fafb] text-sm text-[#191c1d] outline-none focus:ring-2 focus:ring-[#00affe]"
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#bfc9c4]/20">
+                              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#00342b] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editingFaq.is_active}
+                                  onChange={(e) =>
+                                    setEditingFaq((prev) =>
+                                      prev ? { ...prev, is_active: e.target.checked } : null
+                                    )
+                                  }
+                                  className="w-4 h-4 accent-[#004d40] rounded"
+                                />
+                                Visible on homepage
+                              </label>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setEditingFaq(null)}
+                                  className="px-4 py-2 rounded-xl border border-[#bfc9c4]/60 text-xs font-bold text-[#3f4945] hover:bg-gray-50 disabled:opacity-50"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="submit"
+                                  disabled={isBusy}
+                                  className="px-5 py-2 rounded-xl bg-[#00342b] hover:bg-[#065043] text-white text-xs font-bold shadow-sm transition disabled:opacity-60 flex items-center gap-1.5"
+                                >
+                                  <span className={`material-symbols-outlined text-[16px] ${savingFaqId === faq.id ? 'animate-spin' : ''}`}>
+                                    {savingFaqId === faq.id ? 'progress_activity' : 'save'}
+                                  </span>
+                                  {savingFaqId === faq.id ? 'Saving...' : 'Save Changes'}
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+                        ) : (
+                          <>
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                              <div className="space-y-1.5 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[10px] font-bold font-mono bg-[#f2f4f5] text-[#3f4945] px-2 py-0.5 rounded-full">
+                                    #{faq.display_order}
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                                      faq.is_active
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-gray-200 text-gray-700'
+                                    }`}
+                                  >
+                                    {faq.is_active ? 'Visible' : 'Hidden'}
+                                  </span>
+                                </div>
+                                <h3 className="text-base font-bold text-[#00342b]">{faq.question}</h3>
+                                <p className="text-sm text-[#3f4945] leading-relaxed whitespace-pre-line">
+                                  {faq.answer}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    setEditingFaq({
+                                      id: faq.id,
+                                      question: faq.question,
+                                      answer: faq.answer,
+                                      display_order: String(faq.display_order),
+                                      is_active: faq.is_active,
+                                    })
+                                  }
+                                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#e6f5ff] text-[#006493] hover:bg-[#d1ecff] border border-[#00affe]/30 transition flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">edit</span>
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleToggleFaq(faq)}
+                                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-gray-100 text-[#3f4945] hover:bg-gray-200 border border-gray-300 transition flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    {faq.is_active ? 'visibility_off' : 'visibility'}
+                                  </span>
+                                  {faq.is_active ? 'Hide' : 'Show'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleDeleteFaq(faq)}
+                                  className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 border border-red-200 transition disabled:opacity-50"
+                                  aria-label={`Delete FAQ ${faq.question}`}
+                                  title="Delete FAQ"
+                                >
+                                  <span className="material-symbols-outlined text-[16px]">delete</span>
+                                </button>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )
+                  })
+                )}
               </div>
             </section>
           ) : (
@@ -1765,7 +2206,7 @@ export default function ServerClient({
         </div>
       )}
 
-      {(savingControls || addingOperator || savingEdit || statusActionId !== null) && (
+      {(savingControls || addingOperator || savingEdit || statusActionId !== null || creatingFaq || savingFaqId !== null || busyFaqId !== null) && (
         <div
           role="status"
           aria-live="polite"

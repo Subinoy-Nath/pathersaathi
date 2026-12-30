@@ -810,3 +810,177 @@ export async function deleteServerNotification(notificationId: string): Promise<
   revalidatePath('/server')
   return { success: true, message: 'Notification deleted.' }
 }
+
+/**
+ * Creates a new FAQ entry shown on the homepage. Server role only.
+ */
+export async function createFaq(formData: FormData): Promise<ActionResult> {
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const question = sanitizePlainText(formData.get('question'), 300)
+  const answer = sanitizePlainText(formData.get('answer'), 2000)
+  const orderRaw = (formData.get('display_order') as string | null)?.trim()
+  const isActive = formData.get('is_active') !== 'false'
+
+  if (!question || question.length < 3) {
+    return { success: false, error: 'Question must be at least 3 characters.' }
+  }
+  if (!answer || answer.length < 3) {
+    return { success: false, error: 'Answer must be at least 3 characters.' }
+  }
+
+  let displayOrder = 0
+  if (orderRaw) {
+    const parsed = Number(orderRaw)
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 9999) {
+      return { success: false, error: 'Display order must be a whole number between 0 and 9999.' }
+    }
+    displayOrder = parsed
+  } else {
+    const { data: lastRow } = await supabase
+      .from('faqs')
+      .select('display_order')
+      .order('display_order', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    displayOrder = (lastRow?.display_order ?? 0) + 1
+  }
+
+  const { error: insertError } = await supabase.from('faqs').insert({
+    question,
+    answer,
+    display_order: displayOrder,
+    is_active: isActive,
+    created_by: user.id,
+  })
+
+  if (insertError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(insertError, 'Failed to add FAQ. Please try again.', 'createFaq'),
+    }
+  }
+
+  updateTag('faqs')
+  revalidatePath('/')
+  revalidatePath('/server')
+  return { success: true, message: 'FAQ added successfully.' }
+}
+
+/**
+ * Updates an existing FAQ (including seeded old FAQs). Server role only.
+ */
+export async function updateFaq(formData: FormData): Promise<ActionResult> {
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const faqId = ((formData.get('id') as string) || '').trim()
+  const question = sanitizePlainText(formData.get('question'), 300)
+  const answer = sanitizePlainText(formData.get('answer'), 2000)
+  const orderRaw = (formData.get('display_order') as string | null)?.trim()
+  const isActive = formData.get('is_active') !== 'false'
+
+  if (!isValidUuid(faqId)) {
+    return { success: false, error: 'Invalid FAQ ID.' }
+  }
+  if (!question || question.length < 3) {
+    return { success: false, error: 'Question must be at least 3 characters.' }
+  }
+  if (!answer || answer.length < 3) {
+    return { success: false, error: 'Answer must be at least 3 characters.' }
+  }
+
+  const parsedOrder = orderRaw !== undefined && orderRaw !== '' ? Number(orderRaw) : 0
+  if (!Number.isInteger(parsedOrder) || parsedOrder < 0 || parsedOrder > 9999) {
+    return { success: false, error: 'Display order must be a whole number between 0 and 9999.' }
+  }
+
+  const { error: updateError } = await supabase
+    .from('faqs')
+    .update({
+      question,
+      answer,
+      display_order: parsedOrder,
+      is_active: isActive,
+    })
+    .eq('id', faqId)
+
+  if (updateError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(updateError, 'Failed to update FAQ. Please try again.', 'updateFaq'),
+    }
+  }
+
+  updateTag('faqs')
+  revalidatePath('/')
+  revalidatePath('/server')
+  return { success: true, message: 'FAQ updated successfully.' }
+}
+
+/**
+ * Shows or hides an FAQ on the homepage without deleting it. Server role only.
+ */
+export async function toggleFaqStatus(faqId: string, isActive: boolean): Promise<ActionResult> {
+  if (!isValidUuid(faqId)) {
+    return { success: false, error: 'Invalid FAQ ID.' }
+  }
+
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const { error: updateError } = await supabase
+    .from('faqs')
+    .update({ is_active: Boolean(isActive) })
+    .eq('id', faqId)
+
+  if (updateError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(updateError, 'Failed to update FAQ visibility.', 'toggleFaqStatus'),
+    }
+  }
+
+  updateTag('faqs')
+  revalidatePath('/')
+  revalidatePath('/server')
+  return {
+    success: true,
+    message: isActive ? 'FAQ is now visible on homepage.' : 'FAQ hidden from homepage.',
+  }
+}
+
+/**
+ * Deletes an FAQ permanently. Server role only.
+ */
+export async function deleteFaq(faqId: string): Promise<ActionResult> {
+  if (!isValidUuid(faqId)) {
+    return { success: false, error: 'Invalid FAQ ID.' }
+  }
+
+  const { supabase, user, error } = await requireServerUser()
+  if (!user || error) {
+    return { success: false, error: error || 'Unauthorized' }
+  }
+
+  const { error: deleteError } = await supabase.from('faqs').delete().eq('id', faqId)
+
+  if (deleteError) {
+    return {
+      success: false,
+      error: getSafeErrorMessage(deleteError, 'Failed to delete FAQ. Please try again.', 'deleteFaq'),
+    }
+  }
+
+  updateTag('faqs')
+  revalidatePath('/')
+  revalidatePath('/server')
+  return { success: true, message: 'FAQ deleted.' }
+}

@@ -16,15 +16,21 @@
 - `supabase/migrations/20261230000003_notify_operator_on_whole_bus_booking.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261230000004_allow_optional_intermediate_stop_times.sql` (new, applied to remote Supabase)
 - `supabase/migrations/20261230000005_sync_route_updates_to_schedules.sql` (new, applied to remote Supabase)
+- `supabase/migrations/20261230000006_faqs.sql` (new, applied to remote Supabase)
 - `frontend/src/lib/advanceBooking.ts` (new)
 - `frontend/src/lib/routeStops.ts` (new)
+- `frontend/src/lib/cachedPublicData.ts`
 - `frontend/src/tests/advanceBooking.test.ts` (new)
 - `frontend/src/tests/routeStops.test.ts` (new)
 - `frontend/src/app/actions.ts`
+- `frontend/src/app/page.tsx`
 - `frontend/src/app/HomeClient.tsx`
 - `frontend/src/app/bookings/track/[scheduleId]/page.tsx`
 - `frontend/src/app/operator/fleet/actions.ts`
 - `frontend/src/app/operator/fleet/FleetClient.tsx`
+- `frontend/src/app/server/page.tsx`
+- `frontend/src/app/server/actions.ts`
+- `frontend/src/app/server/ServerClient.tsx`
 - `frontend/src/components/booking/SeatSelectionModal.tsx`
 - `frontend/src/types/database.types.ts`
 - `frontend/package.json`
@@ -69,6 +75,17 @@ Added operator-controlled advance seat booking limits (per selected buses or all
   - Backfilled all existing active routes immediately during migration.
 - **Tests** (`frontend/package.json`):
   - Split the live-Supabase integration test (`src/tests/driverAssignmentFlow.test.ts`) into `npm run test:integration` so `npm test` runs all 53 unit tests cleanly offline.
+
+## 6. Booking Message Refinement, Compact Available-Bus Timings & Server-Managed FAQs
+- **Direct Untimed-Station Booking Message** (`lib/routeStops.ts`, `app/actions.ts`, `HomeClient.tsx`, `tests/routeStops.test.ts`):
+  - Replaced the verbose timed-station explanation with `"Booking is not available from this station. Please modify your search."` and updated the disabled button label to `Booking Unavailable`.
+- **Compact Stop Timings in Available Buses** (`HomeClient.tsx`):
+  - Removed the duplicate large `depTime → arrTime` row and displayed only **Start station + time → End station + time**, with a clickable **`N stop(s) ▾`** dropdown listing intermediate stations (showing time for timed stops and name only for untimed stops).
+- **Server-Managed FAQs** (`20261230000006_faqs.sql`, `database.types.ts`, `cachedPublicData.ts`, `app/page.tsx`, `HomeClient.tsx`, `server/page.tsx`, `server/actions.ts`, `server/ServerClient.tsx`):
+  - Created `public.faqs` with RLS (public reads active FAQs; `server` role manages all), explicit table `GRANT`s, `trg_faqs_updated_at`, `NOTIFY pgrst, 'reload schema'`, and idempotent seeding of the 3 existing homepage FAQs so the server can edit, hide, reorder, or delete them immediately.
+  - Added `createFaq`, `updateFaq`, `toggleFaqStatus`, and `deleteFaq` server actions with `faqs` cache tag invalidation (`getCachedActiveFaqs`, cache key `public-active-faqs-v2`).
+  - Added the **FAQs** tab in `/server` (desktop sidebar & mobile tab bar) with an Add New FAQ form, inline **Edit** mode on every existing FAQ, **Hide / Show**, and **Delete** controls.
+  - Replaced the hardcoded homepage FAQ section with live database-driven FAQs.
 
 ---
 
